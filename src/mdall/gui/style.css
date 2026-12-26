@@ -1,13 +1,11 @@
 body { font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif; background: #f4f5f2; }
 .body--dark { background: #161917; }
 .body--dark { color-scheme: dark; }
-/* The light theme colours are too dark to read as text on a dark background. */
-.body--dark .text-primary, .body--dark .text-positive { color: #74d1a8 !important; }
-.body--dark .text-secondary { color: #9dbbe8 !important; }
-.body--dark .text-warning { color: #f0b454 !important; }
-.body--dark .text-negative { color: #ff9a8d !important; }
-.body--dark .text-grey { color: #b9c1bb !important; }
-.body--dark .bg-primary, .body--dark .bg-negative { color: #fff !important; }
+/* The light theme colours are too dark to read as text on a dark background. Quasar's own rules
+   cannot be overridden from here, but they read these variables from the element. */
+.body--dark :is(.q-btn--flat, .q-btn--outline, .q-badge--outline, .q-chip--outline, .q-toggle__inner) {
+  --q-primary: #74d1a8; --q-positive: #74d1a8; --q-secondary: #9dbbe8; --q-warning: #f0b454; --q-negative: #ff9a8d;
+}
 .nicegui-content { padding: 0; }
 .shell { display: grid; grid-template-columns: 360px minmax(0, 1fr); height: 100vh; width: 100%; }
 .side { background: #fff; border-right: 1px solid #dde0da; padding: 22px; gap: 14px; overflow-y: auto; height: 100vh; flex-wrap: nowrap; }
