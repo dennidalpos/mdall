@@ -1,0 +1,56 @@
+[project]
+name = "mdall"
+version = "0.1.0"
+description = "Convert documents and media to Markdown on Windows, locally and without AI models"
+authors = [
+    { name = "dennidalpos", email = "94936077+dennidalpos@users.noreply.github.com" }
+]
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "av>=19.1.0",
+    "docling-slim[convert-core,format-email,format-html,format-iwork,format-latex,format-markdown,format-office,format-opendocument,format-web]>=2.159.2",
+    "nicegui>=4.2.0",
+    "opendataloader-pdf>=2.7.0",
+    "pillow>=13.0.0",
+    "pypdfium2>=5.16.0",
+    "pywebview>=6.2.1",
+    "pyyaml>=6.0.5",
+    "tesserocr>=2.13.0",
+    "typer>=0.27.3",
+]
+
+[project.scripts]
+mdall = "mdall.cli:main"
+
+[project.gui-scripts]
+mdall-gui = "mdall.gui.app:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
+    "reportlab>=5.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 130
+extend-exclude = ["vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-n auto --maxprocesses 6 --dist loadfile"
+
+[tool.uv]
+link-mode = "copy"

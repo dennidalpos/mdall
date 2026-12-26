@@ -1,0 +1,222 @@
+"""Plan the work and spread it over worker processes."""
+
+from __future__ import annotations
+
+import hashlib
+import multiprocessing
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+from collections.abc import Callable, Iterable
+from dataclasses import replace
+from pathlib import Path
+
+from . import formats, writer
+from .archives import MAX_DEPTH, expand
+from .models import ConversionError, Job, Options, Outcome, Status, Warn
+from .resources import NO_WINDOW, long_path
+from .worker import main as worker_main
+
+_IGNORED_DIRS = {".git", ".svn", ".hg", "__pycache__", "node_modules", "$recycle.bin", "system volume information"}
+_IGNORED_FILES = {"thumbs.db", "desktop.ini", ".ds_store"}
+_JOBS_PER_WORKER = 100  # restart workers now and then to give memory back
+
+Event = Callable[[str, Job, Outcome | None], None]
+
+
+def _ignored(name: str) -> bool:
+    return name.lower() in _IGNORED_FILES or name.startswith("~$")
+
+
+def plan(inputs: Iterable[Path], out: Path) -> list[Job]:
+    """Turn files and folders into jobs, each with its own path in the output folder."""
+    out = out.resolve()
+    inputs = [Path(p).resolve() for p in inputs]
+    found: list[tuple[Path, str]] = []
+    folders = [p for p in inputs if p.is_dir()]
+    for item in inputs:
+        if item.is_file():
+            found.append((item, item.name))
+            continue
+        if not item.is_dir():
+            raise FileNotFoundError(str(item))
+        prefix = f"{item.name or item.drive.rstrip(':')}/" if len(folders) > 1 or len(inputs) > 1 else ""
+        for base, dirs, files in os.walk(item):
+            here = Path(base)
+            dirs[:] = sorted(d for d in dirs if d.lower() not in _IGNORED_DIRS and here / d != out)
+            for name in sorted(files):
+                # Do not feed our own output back when it is mixed with the sources.
+                if not _ignored(name) and not (here == out or out in here.parents):
+                    found.append((here / name, prefix + (here / name).relative_to(item).as_posix()))
+    jobs, taken, seen = [], set(), set()
+    for source, rel in found:
+        if source in seen:
+            continue
+        seen.add(source)
+        if rel.lower() in taken:  # same name from another folder
+            tag = hashlib.sha256(str(source.parent).encode()).hexdigest()[:6]
+            rel = f"{Path(rel).stem}-{tag}{Path(rel).suffix}"
+        taken.add(rel.lower())
+        jobs.append(Job(source, rel, rel))
+    return jobs
+
+
+class _Worker:
+    def __init__(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        self.conn, child = context.Pipe()
+        self.process = context.Process(target=worker_main, args=(child,), daemon=True)
+        self.process.start()
+        child.close()
+        self.jobs = 0
+
+    def kill(self) -> None:
+        if self.process.is_alive():
+            # Also ends the Java or LibreOffice process the worker may have started.
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(self.process.pid)],
+                    capture_output=True,
+                    creationflags=NO_WINDOW,
+                    check=False,
+                )
+            self.process.kill()
+        self.process.join(5)
+        self.conn.close()
+
+    def stop(self) -> None:
+        try:
+            self.conn.send(None)
+            self.process.join(5)
+        except OSError:
+            pass
+        self.kill()
+
+
+class Runner:
+    def __init__(self, options: Options | None = None, workers: int | None = None) -> None:
+        self.options = options or Options()
+        self.workers = workers or max(1, min(4, (os.cpu_count() or 2) // 2))
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self, inputs: Iterable[Path], out: Path, on_event: Event | None = None) -> list[Outcome]:
+        """Convert everything. `on_event` gets ("queued" | "started" | "finished", job, outcome)
+        and can be called from several threads."""
+        emit = on_event or (lambda *_: None)
+        out = Path(out).resolve()
+        jobs = plan(inputs, out)
+        out.mkdir(parents=True, exist_ok=True)
+        todo: queue.Queue[Job] = queue.Queue()
+        outcomes: dict[str, Outcome] = {}
+        for job in jobs:
+            emit("queued", job, None)
+            todo.put(job)
+        errors: list[BaseException] = []
+        with tempfile.TemporaryDirectory(prefix="mdall-", ignore_cleanup_errors=True) as tmp:
+
+            def loop() -> None:
+                worker: _Worker | None = None
+                try:
+                    while True:
+                        try:
+                            job = todo.get(timeout=0.1)
+                        except queue.Empty:
+                            if todo.unfinished_tasks == 0:
+                                break
+                            continue  # another thread may still add files from an archive
+                        try:
+                            if self._cancel.is_set():
+                                outcome = Outcome(job.label, Status.CANCELLED)
+                            else:
+                                emit("started", job, None)
+                                outcome, worker = self._one(job, out, Path(tmp), todo, emit, worker)
+                            outcomes[job.rel] = outcome
+                            emit("finished", job, outcome)
+                        finally:
+                            todo.task_done()
+                except BaseException as e:
+                    errors.append(e)
+                    self._cancel.set()
+                finally:
+                    if worker:
+                        worker.stop()
+
+            threads = [threading.Thread(target=loop, daemon=True) for _ in range(self.workers)]
+            for t in threads:
+                t.start()
+            try:
+                for t in threads:
+                    while t.is_alive():
+                        t.join(0.2)
+            except KeyboardInterrupt:
+                self.cancel()
+                for t in threads:
+                    t.join(10)
+        if errors:
+            raise errors[0]
+        ordered = [outcomes[rel] for rel in sorted(outcomes)]
+        if ordered:
+            writer.write_index(out, ordered)
+        return ordered
+
+    def _one(
+        self, job: Job, out: Path, tmp: Path, todo: queue.Queue[Job], emit: Event, worker: _Worker | None
+    ) -> tuple[Outcome, _Worker | None]:
+        job = replace(job, source=long_path(job.source))
+        try:
+            key, ext = formats.detect(job.source, job.source.name)
+            if key == "archive" and job.depth < MAX_DEPTH:
+                folder = Path(tempfile.mkdtemp(dir=tmp))
+                children, warnings = expand(job, folder)
+                job = replace(job, warnings=(*job.warnings, *warnings))
+                for child in children:
+                    emit("queued", child, None)
+                    todo.put(child)
+            elif key == "archive":
+                job = replace(job, warnings=(Warn("archive_limit", f"Nested deeper than {MAX_DEPTH} archives, not opened"),))
+            source_hash = writer.sha256(job.source)
+            mark = writer.fingerprint(job, self.options, source_hash, key == "media")
+            state, header = writer.check_existing(out, job, mark, self.options.force)
+        except ConversionError as e:
+            status = Status.UNSUPPORTED if e.unsupported else Status.FAILED
+            return Outcome(job.label, status, error=str(e), error_code=e.code), worker
+        except OSError as e:
+            return Outcome(job.label, Status.FAILED, error=e.strerror or str(e), error_code="unreadable"), worker
+        target = str(writer.target_of(out, job)).removeprefix("\\\\?\\")
+        if state is Status.SKIPPED:
+            warnings = [str(w) for w in header.get("warnings") or []]
+            return Outcome(job.label, state, target, str(header.get("title", "")), ext, warnings=warnings), worker
+        if state is Status.CONFLICT:
+            message = "The Markdown file was edited or not created by mdall, so it was kept"
+            return Outcome(job.label, state, target, format=ext, error=message, error_code="conflict"), worker
+
+        if worker and worker.jobs >= _JOBS_PER_WORKER:
+            worker.stop()
+            worker = None
+        worker = worker or _Worker()
+        worker.jobs += 1
+        worker.conn.send((job, out, self.options, source_hash, mark))
+        waited = 0.0
+        while True:
+            try:
+                if worker.conn.poll(0.2):
+                    return worker.conn.recv(), worker
+            except (EOFError, OSError):
+                worker.kill()
+                return Outcome(
+                    job.label, Status.FAILED, format=ext, error="The converter crashed on this file", error_code="crashed"
+                ), None
+            waited += 0.2
+            if self._cancel.is_set():
+                worker.kill()
+                return Outcome(job.label, Status.CANCELLED, format=ext), None
+            if waited >= self.options.timeout:
+                worker.kill()
+                message = f"Stopped after {self.options.timeout:.0f} seconds"
+                return Outcome(job.label, Status.FAILED, format=ext, error=message, error_code="timeout"), None
