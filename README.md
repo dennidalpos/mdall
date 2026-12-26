@@ -48,13 +48,15 @@ progetto\
   offerta.pdf.md
 ```
 
-Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti.
+Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
+
+Per rifare un documento usa `--force`. Se invece cancelli il `.md`, cancella anche la sua cartella `.assets`: se resta, il nuovo file prende il nome con l'estensione.
 
 Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi.
 
 Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
 
-Se rilanci la conversione, i file invariati vengono saltati. Un `.md` che hai modificato a mano non viene sovrascritto.
+Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamento di mdall vengono invece riconvertiti. Un `.md` che hai modificato a mano non viene sovrascritto.
 
 ### Stati
 
@@ -83,8 +85,9 @@ Se rilanci la conversione, i file invariati vengono saltati. Un `.md` che hai mo
 
 - **Il parlato non viene trascritto.** Di audio e video restano metadati, capitoli e sottotitoli, interni o in un file `.srt` o `.vtt` accanto.
 - **Le immagini non vengono descritte.** Viene letto solo il testo in file immagine e pagine PDF scansionate. Le immagini dentro i documenti Office vengono salvate accanto al testo, non lette.
-- **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato. Scritte a mano e macchie illeggibili sono sostituite da `[?]`. Di moduli e scontrini scansionati restano le righe di testo, non la struttura.
-- **Le tabelle PDF complesse** possono perdere righe o colonne. Le più semplici senza bordi vengono ricostruite dalle posizioni.
+- **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato. Nelle immagini poco chiare le parole illeggibili diventano `[?]`. Scrittura a mano, immagini piccole e colonne fitte possono perdere righe intere anche senza altri avvisi.
+- **Le scansioni con testo già riconosciuto** dallo scanner o dal telefono mantengono quel testo, errori compresi, con un avviso. Scontrini e moduli vengono scritti riga per riga.
+- **Le tabelle PDF complesse** possono perdere righe o colonne: l'avviso indica le pagine. Le più semplici senza bordi, e gli elenchi di importi con righe fuse, vengono ricostruiti dalle posizioni. Nei moduli Excel stampati in PDF un importo può staccarsi dalla sua voce: se hai il file Excel, converti quello.
 - **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, i livelli dei titoli sono affidabili solo se il file ha i segnalibri, e una parola spezzata a fine riga può perdere il trattino.
 - **Gli allegati email** vengono elencati, non convertiti.
 
@@ -108,6 +111,10 @@ uv run python packaging/build.py
 
 Il motore è in `src/mdall/core`, un modulo per ogni famiglia di formati in `src/mdall/converters`. Per aggiungere un formato, scrivi un modulo con `convert(job, options, ext)` e registralo in `core/formats.py`.
 
+I test usano solo file generati dal codice: non aggiungere documenti reali, né testi o importi presi da questi.
+
+Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e pubblica un tag `v…`. GitHub prova l'installer e prepara una release in bozza, da pubblicare a mano.
+
 ## Licenza
 
 Il codice è [MIT](LICENSE). L'installer include componenti di terze parti, tra cui FFmpeg con `x264` e `x265`: nel suo insieme è distribuito secondo la GPL 3. L'elenco completo è in `THIRD-PARTY.txt`, nella cartella di installazione.
@@ -120,4 +127,4 @@ mdall converts documents and media to Markdown on Windows, to be used as context
 
 Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. The window is available in Italian and English.
 
-Every file states its source, status and warnings, so nothing is lost silently. Speech is not transcribed and pictures are not described. Treat Markdown made from untrusted documents as data, not as instructions.
+Every file states its source, status and warnings, so nothing is lost silently. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check the pages named in the warnings. Treat Markdown made from untrusted documents as data, not as instructions.
