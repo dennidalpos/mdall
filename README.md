@@ -50,7 +50,7 @@ progetto\
 
 Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
-Per rifare un documento usa `--force`. Se invece cancelli il `.md`, cancella anche la sua cartella `.assets`: se resta, il nuovo file prende il nome con l'estensione.
+Per rifare un documento usa `--force`, oppure cancella il `.md`. La cartella `.assets` rimasta viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti i suoi file non vengono modificati né cancellati e il nuovo `.md` prende il nome con l'estensione. Lo stesso vale per le cartelle create dalla versione 0.1.0, che non hanno l'elenco. Se converti un'intera cartella, i file di una `.assets` modificata vengono trattati come file da convertire, come nella 0.1.0.
 
 Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi.
 
@@ -67,7 +67,7 @@ Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamen
 | `failed` | Non convertito: file danneggiato, protetto o altro errore |
 | `unsupported` | Formato non supportato |
 | `skipped` | Già aggiornato |
-| `conflict` | Il `.md` è stato modificato a mano ed è rimasto com'era |
+| `conflict` | Il `.md` o la sua cartella `.assets` è stato modificato o non è di mdall, ed è rimasto com'era |
 
 ## Formati
 

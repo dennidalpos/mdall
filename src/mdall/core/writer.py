@@ -3,25 +3,28 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import uuid
 from collections import Counter
+from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import yaml
 
 from .. import __version__
 from . import formats
-from .models import ASSET_SCHEME, Job, Options, Outcome, Result, Status
+from .models import ASSET_SCHEME, ConversionError, Job, Options, Outcome, Result, Status
 from .resources import long_path
 from .textio import table
 
 INDEX = "_index.md"
+MARKER = "_mdall.json"  # in each pictures folder: the source name and the hash of every picture
 _HASH_LINE = re.compile(r"^output_sha256: .*$", re.M)
 _SIDECARS = (".srt", ".vtt")
 
@@ -63,6 +66,55 @@ def assets_of(target: Path) -> Path:
     return target.with_name(target.name[:-3] + ".assets")
 
 
+def is_own_folder(folder: Path, source: str | None = None) -> bool:
+    """A pictures folder that holds exactly what mdall wrote in it, for a source with this name."""
+    try:
+        root = long_path(folder)
+        if root.is_symlink() or root.is_junction():
+            return False
+        marker = json.loads(long_path(folder / MARKER).read_bytes())
+        files = marker["files"]
+        if source is not None and marker["source"] != source:
+            return False
+        entries = {p.name: long_path(p) for p in root.iterdir()}
+        if not isinstance(files, dict) or not files or set(entries) != {MARKER, *files}:
+            return False
+        if any(p.is_symlink() or not p.is_file() for p in entries.values()):
+            return False
+        # Anyone can edit the marker: its names only pick among the files listed in the folder.
+        return all(sha256(entries[name]) == digest for name, digest in files.items())
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False  # in doubt, it is someone else's
+
+
+def _mentioned(assets: Path, leaving: Path | None) -> bool:
+    """A Markdown file beside the folder, other than `leaving`, uses these pictures: a renamed one, for example."""
+    wanted = assets.name.casefold()
+    try:
+        for path in map(long_path, long_path(assets.parent).iterdir()):
+            if path.suffix.lower() not in (".md", ".markdown") or not path.is_file():
+                continue
+            if leaving and os.path.samefile(path, leaving):
+                continue
+            text = path.read_text("utf-8")
+            if wanted in text.casefold() or wanted in unquote(text).casefold():
+                return True
+    except (OSError, UnicodeDecodeError):
+        return True  # what cannot be read may use them
+    return False
+
+
+def _may_go(assets: Path, source: str, now: Path | None = None, leaving: Path | None = None) -> bool:
+    """mdall may replace or delete the pictures folder `assets`, moved aside to `now` if given:
+    it is intact and no Markdown file that stays uses it."""
+    return is_own_folder(now or assets, source) and not _mentioned(assets, leaving)
+
+
+def _in_the_way(assets: Path, source: str) -> bool:
+    """Something with the name of the pictures folder that must be kept, when there is no Markdown file."""
+    return long_path(assets).exists() and not _may_go(assets, source)
+
+
 def is_ours(path: Path) -> bool:
     return read_header(path)[0] is not None
 
@@ -90,7 +142,7 @@ def assign(jobs: list[Job]) -> list[Job]:
         return near[folder]
 
     def taken(short: Path, name: str) -> bool:
-        return not _made_from(short, name) if short.exists() else assets_of(short).exists()
+        return not _made_from(short, name) if short.exists() else _in_the_way(assets_of(short), name)
 
     wanted = Counter(str(names(job)[0]).lower() for job in jobs)
     result = []
@@ -132,8 +184,8 @@ def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dic
     """None: convert. SKIPPED: up to date. CONFLICT: would overwrite someone's text."""
     target = job.target
     if not target.exists():
-        # A folder with the name we need, but no Markdown file of ours, belongs to someone else.
-        return (Status.CONFLICT if assets_of(target).exists() else None), {}
+        # A folder with the name we need and no Markdown file is someone else's, unless its marker says otherwise.
+        return (Status.CONFLICT if _in_the_way(assets_of(target), job.name) else None), {}
     header, untouched = read_header(target)
     if header is None and assets_of(target).exists():
         return Status.CONFLICT, {}
@@ -150,8 +202,12 @@ def _drop_old_name(job: Job) -> None:
     """The same document may have been written with the other name, when it had no namesake."""
     for path in names(job):
         if path not in (job.target, long_path(job.source)) and _made_from(path, job.name) and read_header(path)[1]:
+            assets = long_path(assets_of(path))
+            # The two go together: if the folder has to stay, its Markdown file stays too.
+            if os.path.lexists(assets) and not _may_go(assets, job.name, leaving=path):
+                continue
             path.unlink()
-            shutil.rmtree(assets_of(path), ignore_errors=True)
+            shutil.rmtree(assets, ignore_errors=True)
 
 
 def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tuple[Path, Status]:
@@ -160,7 +216,7 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tu
     warnings = [*job.warnings, *result.warnings]
     status = Status.PARTIAL if any(w.loss for w in warnings) else Status.OK
     body = result.markdown.replace("\r\n", "\n").replace("\r", "\n").strip()
-    assets = assets_of(target)
+    assets = long_path(assets_of(target))
     original = f"original.{fmt}"
     if original in result.assets and job.folder == job.source.parent:
         del result.assets[original]  # the picture is already there
@@ -185,20 +241,38 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tu
 
     # Write next to the target, then swap, so a crash never leaves half a file.
     stage = target.with_name(f".mdall-{uuid.uuid4().hex[:8]}")
+    old = long_path(stage / "old")
+    placed = done = False
     try:
         stage.mkdir()
         (stage / "md").write_text(text, "utf-8", newline="\n")
         if result.assets:
             (stage / "assets").mkdir()
             for name, data in result.assets.items():
-                (stage / "assets" / name).write_bytes(data)
-        if assets.exists():
-            os.replace(assets, stage / "old")
+                long_path(stage / "assets" / name).write_bytes(data)
+            hashes = {name: hashlib.sha256(data).hexdigest() for name, data in result.assets.items()}
+            long_path(stage / "assets" / MARKER).write_text(json.dumps({"source": job.name, "files": hashes}), "utf-8")
+        if os.path.lexists(assets):
+            os.replace(assets, old)
+            # Asked again, as converting can take minutes. Once moved aside, nothing can slip in before the swap.
+            if not target.exists() and not _may_go(assets, job.name, now=old):
+                raise ConversionError(
+                    "conflict", "The pictures folder was changed, is in use or is not from mdall, so it was kept"
+                )
         if result.assets:
             os.replace(stage / "assets", assets)
+            placed = True
         os.replace(stage / "md", target)
+        done = True
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        if not done and os.path.lexists(old):
+            with suppress(OSError):  # what cannot go back stays in the staging folder
+                if placed:
+                    os.replace(assets, stage / "assets")
+                if not os.path.lexists(assets):
+                    os.replace(old, assets)
+        if done or not os.path.lexists(old):
+            shutil.rmtree(stage, ignore_errors=True)
     _drop_old_name(job)
     return target, status
 

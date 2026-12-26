@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import IO
 
 from .models import ConversionError, Job, Warn
+from .writer import MARKER
 
 MAX_DEPTH = 3
 MAX_FILES = 10_000
@@ -73,7 +74,7 @@ def expand(job: Job, folder: Path) -> tuple[list[Job], list[Warn]]:
             if safe is None:
                 warnings.append(Warn("archive_member_skipped", f"Unsafe path in the archive: {name!r}"))
                 continue
-            if safe.startswith("__MACOSX/") or safe.rsplit("/", 1)[-1] in (".DS_Store", "Thumbs.db"):
+            if safe.startswith("__MACOSX/") or safe.rsplit("/", 1)[-1] in (".DS_Store", "Thumbs.db", MARKER):
                 continue
             if len(jobs) >= MAX_FILES or total + size > MAX_BYTES or (size > 50 * _CHUNK and size > packed * MAX_RATIO):
                 warnings.append(Warn("archive_limit", f"Not extracted, over the size or file limits: {name}"))

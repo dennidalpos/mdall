@@ -25,6 +25,8 @@ def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outc
         outcome.warnings = [str(w) for w in (*job.warnings, *result.warnings)]
     except ConversionError as e:
         outcome.status = Status.UNSUPPORTED if e.unsupported else Status.FAILED
+        if e.code == "conflict":
+            outcome.status = Status.CONFLICT
         outcome.error, outcome.error_code = str(e), e.code
     except PermissionError as e:
         outcome.error = f"Cannot write in {job.folder}: {e.strerror}"

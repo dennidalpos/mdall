@@ -21,7 +21,7 @@ from .resources import NO_WINDOW, long_path
 from .worker import main as worker_main
 
 _IGNORED_DIRS = {".git", ".svn", ".hg", "__pycache__", "node_modules", "$recycle.bin", "system volume information"}
-_IGNORED_FILES = {"thumbs.db", "desktop.ini", ".ds_store"}
+_IGNORED_FILES = {"thumbs.db", "desktop.ini", ".ds_store", writer.MARKER}
 _JOBS_PER_WORKER = 100  # restart workers now and then to give memory back
 
 Event = Callable[[str, Job, Outcome | None], None]
@@ -34,7 +34,8 @@ def _ignored(name: str) -> bool:
 def _is_output(path: Path) -> bool:
     """Something mdall wrote: its Markdown files, and the pictures next to them."""
     if path.suffix.lower() == ".assets":
-        return writer.is_ours(long_path(path.with_suffix(".md")))
+        # When the Markdown file was deleted, the marker inside still tells that the folder is ours.
+        return writer.is_ours(long_path(path.with_suffix(".md"))) or writer.is_own_folder(path)
     return path.suffix.lower() == ".md" and writer.is_ours(long_path(path))
 
 
@@ -251,7 +252,7 @@ class Runner:
             warnings = [str(w) for w in header.get("warnings") or []]
             return Outcome(job.label, state, target, str(header.get("title", "")), ext, warnings=warnings), worker
         if state is Status.CONFLICT:
-            message = "The Markdown file was edited or not created by mdall, so it was kept"
+            message = "The Markdown file or its pictures folder was edited or not created by mdall, so it was kept"
             return Outcome(job.label, state, target, format=ext, error=message, error_code="conflict"), worker
 
         if worker and worker.jobs >= _JOBS_PER_WORKER:
