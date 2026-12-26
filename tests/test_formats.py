@@ -1,6 +1,7 @@
 """Every format in one real run, through the worker processes."""
 
 import pytest
+import samples
 
 from mdall.core.writer import read_header
 
@@ -26,6 +27,7 @@ STATUS = {
     "elenco.csv": "ok",
     "note.txt": "ok",
     "codice.py": "ok",
+    **dict.fromkeys(samples.PLAIN, "ok"),
     "vuoto.docx": "failed",
     "rotto.docx": "failed",
     "rotto.pdf": "failed",
@@ -78,6 +80,12 @@ def test_pptx_has_slides_and_notes(mixed):
         ("note.txt", "Solo testo: è così"),
         ("codice.py", '````python\nprint("```")\n````'),
         ("elenco.csv", "Forlì"),
+        ("guida.adoc", "Testo **forte**"),
+        ("tesi.tex", "Formula $x^2$ qui."),
+        ("agenda.ics", "Riunione budget"),
+        ("voce.wiki", "**forte** testo"),
+        ("salvata.mhtml", "# Pagina salvata"),
+        ("misure.tsv", "| x | 1 |"),
         ("riunione.it.srt", "[00:00:01] Buongiorno a tutti"),
     ],
 )

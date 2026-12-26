@@ -12,6 +12,18 @@ from PIL import Image, ImageDraw, ImageFont
 SCAN = "La società è già attiva perché più veloce."
 
 
+PLAIN = {
+    "guida.adoc": "= Guida\n\nTesto *forte*\n",
+    "tesi.tex": r"\documentclass{article}\begin{document}\section{Intro}Formula $x^2$ qui.\end{document}",
+    "agenda.ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTAMP:20260101T100000Z\r\n"
+    "DTSTART:20260102T100000Z\r\nSUMMARY:Riunione budget\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    "voce.wiki": "== Sezione ==\n'''forte''' testo\n* uno\n",
+    "salvata.mhtml": "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=b\r\n\r\n--b\r\n"
+    "Content-Type: text/html; charset=utf-8\r\n\r\n<html><body><h1>Pagina salvata</h1></body></html>\r\n--b--\r\n",
+    "misure.tsv": "nome\tvalore\nx\t1\n",
+}
+
+
 def scan_image(text: str = SCAN, dpi: int = 200) -> Image.Image:
     image = Image.new("RGB", (int(8.27 * dpi), int(11.69 * dpi)), "white")
     font = ImageFont.truetype("arial.ttf", int(12 * dpi / 72))
@@ -186,6 +198,8 @@ def build(folder: Path) -> Path:
     )
     (folder / "elenco.csv").write_bytes("Città;Note\nForlì;è così\n".encode("cp1252"))
     (folder / "note.txt").write_text("Solo testo: è così", "utf-16")
+    for name, text in PLAIN.items():
+        (folder / name).write_text(text, "utf-8", newline="")
     (folder / "codice.py").write_text('print("```")\n', "utf-8")
     (folder / "vuoto.docx").write_bytes(b"")
     (folder / "rotto.docx").write_bytes(b"non sono un docx")

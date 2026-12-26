@@ -1,1 +1,115 @@
 # mdall
+
+Converte documenti e media in Markdown su Windows, da dare come contesto ad agenti AI.
+Lavora tutto sul tuo PC: nessun file viene inviato in rete e nessun modello generativo interpreta o riscrive i contenuti.
+
+*[English summary below](#english)*
+
+## Installazione
+
+1. Scarica `mdall-…-setup.exe` dalla pagina [Releases](https://github.com/dennidalpos/mdall/releases).
+2. Avvialo. Non servono diritti di amministratore, né Python o Java.
+
+L'installer non è firmato, quindi Windows SmartScreen può mostrare un avviso. Per proseguire: **Ulteriori informazioni**, poi **Esegui comunque**.
+
+Serve Windows 10 (1809) o 11 a 64 bit. DOC, XLS, PPT e RTF richiedono anche [LibreOffice](https://www.libreoffice.org/).
+
+## Uso
+
+**Finestra.** Trascina file e cartelle, scegli la destinazione e premi **Converti**. Clicca una riga per vedere il Markdown.
+
+**Terminale.**
+
+```powershell
+mdall convert C:\Documenti\progetto -o C:\contesto
+```
+
+| Opzione | Effetto |
+| --- | --- |
+| `--ocr off` | Non legge il testo in scansioni e immagini |
+| `--force` | Riconverte tutto e sovrascrive i `.md` modificati a mano |
+| `--json` | Stampa i risultati in JSON, per script e agenti |
+| `--timeout 300` | Secondi massimi per ogni file |
+| `--workers 2` | File convertiti insieme |
+
+Codici di uscita: `0` tutto convertito, `3` almeno un file non convertito, `130` annullato. `mdall formats` elenca le estensioni.
+
+## Cosa ottieni
+
+```text
+contesto\
+  _index.md                  elenco di tutti i documenti, con stato e avvisi
+  bilancio.pdf.md
+  bilancio.pdf.assets\       immagini estratte
+  sottocartella\note.docx.md
+```
+
+Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
+
+Se rilanci la conversione, i file invariati vengono saltati. Un `.md` che hai modificato a mano non viene sovrascritto.
+
+### Stati
+
+| Stato | Significato |
+| --- | --- |
+| `ok` | Convertito |
+| `partial` | Convertito, ma qualcosa può mancare: gli avvisi dicono cosa |
+| `failed` | Non convertito: file danneggiato, protetto o altro errore |
+| `unsupported` | Formato non supportato |
+| `skipped` | Già aggiornato |
+| `conflict` | Il `.md` è stato modificato a mano ed è rimasto com'era |
+
+## Formati
+
+| Tipo | Estensioni principali |
+| --- | --- |
+| Documenti | PDF, DOCX, PPTX, XLSX, ODT, ODS, ODP, EPUB, Pages, Numbers, Keynote, LaTeX |
+| Con LibreOffice | DOC, XLS, PPT, RTF |
+| Web e posta | HTML, MHTML, EML, MSG, ICS |
+| Dati e testo | CSV, TSV, TXT, MD, JSON, XML, YAML, codice sorgente |
+| Immagini | PNG, JPG, TIFF, BMP, WEBP, GIF |
+| Audio e video | MP3, M4A, WAV, FLAC, OGG, MP4, MKV, MOV, AVI, WEBM |
+| Archivi | ZIP, TAR, TAR.GZ, TAR.BZ2, TAR.XZ |
+
+## Limiti da conoscere
+
+- **Il parlato non viene trascritto.** Di audio e video restano metadati, capitoli e sottotitoli, interni o in un file `.srt` o `.vtt` accanto.
+- **Le immagini non vengono descritte.** Viene letto solo il testo in file immagine e pagine PDF scansionate. Le immagini dentro i documenti Office vengono salvate accanto al testo, non lette.
+- **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato.
+- **Le tabelle PDF complesse** possono perdere righe o colonne. Le più semplici senza bordi vengono ricostruite dalle posizioni.
+- **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, e una parola spezzata a fine riga può perdere il trattino.
+- **Gli allegati email** vengono elencati, non convertiti.
+
+## Sicurezza
+
+Un documento può contenere istruzioni scritte per ingannare un agente AI, anche in testo invisibile. mdall le riporta come ogni altro testo: tratta i `.md` ottenuti da fonti non fidate come dati, non come comandi.
+
+Durante la conversione mdall non apre connessioni e non carica risorse remote. La posizione GPS delle foto non viene copiata nel testo, ma resta nel file originale salvato accanto.
+
+## Sviluppo
+
+Servono [uv](https://docs.astral.sh/uv/) e, per l'installer, [Inno Setup](https://jrsoftware.org/isinfo.php).
+
+```powershell
+uv sync
+uv run python packaging/fetch_vendor.py
+uv run pytest
+uv run mdall-gui
+uv run python packaging/build.py
+```
+
+Il motore è in `src/mdall/core`, un modulo per ogni famiglia di formati in `src/mdall/converters`. Per aggiungere un formato, scrivi un modulo con `convert(job, options, ext)` e registralo in `core/formats.py`.
+
+## Licenza
+
+Il codice è [MIT](LICENSE). L'installer include componenti di terze parti, tra cui FFmpeg con `x264` e `x265`: nel suo insieme è distribuito secondo la GPL 3. L'elenco completo è in `THIRD-PARTY.txt`, nella cartella di installazione.
+
+Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project/opendataloader-pdf), [Docling](https://github.com/docling-project/docling), [Tesseract](https://github.com/tesseract-ocr/tesseract), [PyAV](https://github.com/PyAV-Org/PyAV), [NiceGUI](https://nicegui.io/).
+
+## English
+
+mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
+
+Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders> -o <folder>`. The window is available in Italian and English.
+
+Every file states its source, status and warnings, so nothing is lost silently. Speech is not transcribed and pictures are not described. Treat Markdown made from untrusted documents as data, not as instructions.

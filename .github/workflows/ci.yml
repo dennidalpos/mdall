@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/cache@v6
+        with:
+          path: |
+            vendor/jre
+            vendor/tessdata
+          key: vendor-${{ hashFiles('packaging/fetch_vendor.py') }}
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run python packaging/fetch_vendor.py
+      - run: uv run pytest
+
+  installer:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/cache@v6
+        with:
+          path: |
+            vendor/jre
+            vendor/tessdata
+          key: vendor-${{ hashFiles('packaging/fetch_vendor.py') }}
+      - run: uv sync --locked
+      - name: Install Inno Setup
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - run: uv run python packaging/build.py
+      - name: Install, convert, uninstall
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\mdall-*-setup.exe).FullName
+          $app = "$env:LOCALAPPDATA\Programs\mdall"
+          function UserPath { [Environment]::GetEnvironmentVariable('Path', 'User') }
+          $before = UserPath
+          Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /TASKS=path /LOG=install.log' -Wait
+          if (-not (Test-Path "$app\mdall-gui.exe")) { Get-Content install.log -Tail 40; throw 'Not installed' }
+          if (-not (UserPath).EndsWith($app)) { throw 'Not in the user path' }
+          uv run python packaging/smoke.py "$app\mdall.exe"
+          if ($LASTEXITCODE) { throw 'The installed program does not work' }
+          $gui = Start-Process "$app\mdall-gui.exe" -PassThru
+          Start-Sleep 20
+          if ($gui.HasExited) { throw "The window closed with code $($gui.ExitCode)" }
+          taskkill /T /F /PID $gui.Id | Out-Null
+          Start-Sleep 2
+          Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 5
+          if (Test-Path "$app\mdall.exe") { throw 'Still installed' }
+          if ("$(UserPath)".TrimEnd(';') -ne "$before".TrimEnd(';')) { throw 'The user path was not restored' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: dist/mdall-*-setup.exe
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-Item dist\mdall-*-setup.exe).FullName --draft --title "mdall $env:GITHUB_REF_NAME" --generate-notes
