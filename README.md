@@ -16,16 +16,17 @@ Serve Windows 10 (1809) o 11 a 64 bit. DOC, XLS, PPT e RTF richiedono anche [Lib
 
 ## Uso
 
-**Finestra.** Trascina file e cartelle, scegli la destinazione e premi **Converti**. Clicca una riga per vedere il Markdown.
+**Finestra.** Trascina file e cartelle e premi **Converti**: ogni `.md` viene salvato accanto al suo originale. Clicca una riga per vedere il Markdown.
 
 **Terminale.**
 
 ```powershell
-mdall convert C:\Documenti\progetto -o C:\contesto
+mdall convert C:\Documenti\progetto
 ```
 
 | Opzione | Effetto |
 | --- | --- |
+| `-o C:\contesto` | Salva i `.md` in una cartella a parte, con un indice |
 | `--ocr off` | Non legge il testo in scansioni e immagini |
 | `--force` | Riconverte tutto e sovrascrive i `.md` modificati a mano |
 | `--json` | Stampa i risultati in JSON, per script e agenti |
@@ -37,12 +38,19 @@ Codici di uscita: `0` tutto convertito, `3` almeno un file non convertito, `130`
 ## Cosa ottieni
 
 ```text
-contesto\
-  _index.md                  elenco di tutti i documenti, con stato e avvisi
-  bilancio.pdf.md
-  bilancio.pdf.assets\       immagini estratte
-  sottocartella\note.docx.md
+progetto\
+  bilancio.pdf
+  bilancio.md
+  bilancio.assets\            immagini estratte
+  offerta.docx
+  offerta.docx.md             stesso nome di offerta.pdf: resta anche l'estensione
+  offerta.pdf
+  offerta.pdf.md
 ```
+
+Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti.
+
+Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi.
 
 Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
 
@@ -75,16 +83,16 @@ Se rilanci la conversione, i file invariati vengono saltati. Un `.md` che hai mo
 
 - **Il parlato non viene trascritto.** Di audio e video restano metadati, capitoli e sottotitoli, interni o in un file `.srt` o `.vtt` accanto.
 - **Le immagini non vengono descritte.** Viene letto solo il testo in file immagine e pagine PDF scansionate. Le immagini dentro i documenti Office vengono salvate accanto al testo, non lette.
-- **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato.
+- **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato. Scritte a mano e macchie illeggibili sono sostituite da `[?]`. Di moduli e scontrini scansionati restano le righe di testo, non la struttura.
 - **Le tabelle PDF complesse** possono perdere righe o colonne. Le più semplici senza bordi vengono ricostruite dalle posizioni.
-- **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, e una parola spezzata a fine riga può perdere il trattino.
+- **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, i livelli dei titoli sono affidabili solo se il file ha i segnalibri, e una parola spezzata a fine riga può perdere il trattino.
 - **Gli allegati email** vengono elencati, non convertiti.
 
 ## Sicurezza
 
 Un documento può contenere istruzioni scritte per ingannare un agente AI, anche in testo invisibile. mdall le riporta come ogni altro testo: tratta i `.md` ottenuti da fonti non fidate come dati, non come comandi.
 
-Durante la conversione mdall non apre connessioni e non carica risorse remote. La posizione GPS delle foto non viene copiata nel testo, ma resta nel file originale salvato accanto.
+Durante la conversione mdall non apre connessioni e non carica risorse remote. La posizione GPS delle foto non viene copiata nel testo, ma resta nel file originale.
 
 ## Sviluppo
 
@@ -110,6 +118,6 @@ Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
-Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders> -o <folder>`. The window is available in Italian and English.
+Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. The window is available in Italian and English.
 
 Every file states its source, status and warnings, so nothing is lost silently. Speech is not transcribed and pictures are not described. Treat Markdown made from untrusted documents as data, not as instructions.

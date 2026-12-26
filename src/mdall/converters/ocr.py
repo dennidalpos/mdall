@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import itertools
+import re
 
 from PIL import Image, ImageOps
 
@@ -10,7 +12,10 @@ from ..core.models import Options, Result
 from ..core.resources import tessdata
 
 LOW = 70  # below this confidence the text needs a check
+CLEAR = 60  # in a poor image, words below this are more often wrong than right
 USELESS = 35  # below this it is noise from a picture without text
+ENLARGED = 6000  # pixels: larger images are not enlarged
+GAP = "[?]"  # stands for words that could not be read
 
 
 @functools.lru_cache(maxsize=2)
@@ -28,8 +33,41 @@ def _read(image: Image.Image, languages: str, dpi: int) -> tuple[str, int]:
     return text, engine.MeanTextConf() if text else 0
 
 
-def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, int]:
-    """Return (text, confidence 0-100), trying the other orientations if the first is poor."""
+def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
+    """The text of a poor image without the guesses, and whether something was left out."""
+    import tesserocr
+
+    word, line = tesserocr.RIL.WORD, tesserocr.RIL.TEXTLINE
+    engine = _engine(languages)
+    engine.SetImage(image)
+    engine.SetSourceResolution(dpi)
+    engine.Recognize()
+    lines: list[list[tuple[str, float]]] = []
+    for item in tesserocr.iterate_level(engine.GetIterator(), word):
+        try:
+            text = item.GetUTF8Text(word).strip()
+        except RuntimeError:  # a picture, not text
+            continue
+        if item.IsAtBeginningOf(line) or not lines:
+            lines.append([])
+        if text:
+            lines[-1].append((text, item.Confidence(word)))
+    kept = []
+    gaps = False
+    for words in filter(None, lines):
+        size = sum(len(text) for text, _ in words)
+        if sum(len(text) * confidence for text, confidence in words) / size >= CLEAR:
+            kept.append(" ".join(text for text, _ in words))
+            continue
+        gaps = True
+        sure = [text if c >= CLEAR and len(re.findall(r"\w", text)) >= 4 else GAP for text, c in words]
+        if any(text != GAP for text in sure):
+            kept.append(" ".join(text for text, _ in itertools.groupby(sure)))
+    return "\n".join(kept), gaps
+
+
+def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, int, bool]:
+    """Return (text, confidence 0-100, whether unreadable words were left out)."""
     if image.mode in ("RGBA", "LA", "P"):
         image = image.convert("RGBA")
         image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
@@ -37,17 +75,32 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     if max(image.size) > 10000:
         image.thumbnail((10000, 10000))
     dpi = dpi if 70 <= dpi <= 1200 else 200
-    best = _read(image, options.languages, dpi)
-    if best[1] < LOW:
-        for angle in (90, 270, 180):
-            other = _read(image.rotate(angle, expand=True), options.languages, dpi)
-            # Upside-down noise can score a little better, so ask for a clear gain.
-            if other[1] > best[1] + 15:
-                best = other
-    return best if best[1] >= USELESS else ("", best[1])
+    text, confidence = _read(image, options.languages, dpi)
+    if confidence >= LOW:
+        return text, confidence, False
+    upright = image
+    for angle in (90, 270, 180):
+        turned = image.rotate(angle, expand=True)
+        found = _read(turned, options.languages, dpi)[1]
+        # Upside-down noise can score a little better, so ask for a clear gain.
+        if found > confidence + 15:
+            confidence, upright = found, turned
+    best = upright
+    for scale in (2, 3):
+        if max(upright.size) * scale <= ENLARGED:
+            larger = upright.resize((upright.width * scale, upright.height * scale), Image.Resampling.LANCZOS)
+            found = _read(larger, options.languages, dpi)[1]
+            if found > confidence:
+                confidence, best = found, larger
+    if confidence < USELESS:
+        return "", confidence, False
+    text, gaps = _clear(best, options.languages, dpi)
+    return text, confidence, gaps
 
 
-def note(result: Result, where: str, confidence: int) -> None:
+def note(result: Result, where: str, confidence: int, gaps: bool) -> None:
     result.warn("ocr_used", f"{where}: text read from an image, confidence {confidence}%")
-    if confidence < LOW:
+    if gaps:
+        result.warn("ocr_low_confidence", f"{where}: unreadable words were left out ({GAP}), check against the original")
+    elif confidence < LOW:
         result.warn("ocr_low_confidence", f"{where}: confidence {confidence}%, check against the original")

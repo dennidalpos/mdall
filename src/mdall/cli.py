@@ -1,4 +1,4 @@
-"""Command line: mdall convert <files or folders> -o <folder>."""
+"""Command line: mdall convert <files or folders>."""
 
 from __future__ import annotations
 
@@ -31,7 +31,9 @@ class Ocr(StrEnum):
 @app.command()
 def convert(
     inputs: Annotated[list[Path], typer.Argument(exists=True, help="Files or folders to convert.")],
-    output: Annotated[Path, typer.Option("--output", "-o", help="Folder for the Markdown files.")],
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Folder for the Markdown files, instead of next to the originals.")
+    ] = None,
     ocr: Annotated[Ocr, typer.Option(help="Read text in scans and images.")] = Ocr.auto,
     languages: Annotated[str, typer.Option(help="Text recognition languages.")] = "ita+eng",
     force: Annotated[bool, typer.Option(help="Convert again, and overwrite edited Markdown files.")] = False,
@@ -40,7 +42,7 @@ def convert(
     as_json: Annotated[bool, typer.Option("--json", help="Print the results as JSON.")] = False,
 ) -> None:
     """Convert files and folders. Exit code 0: all converted, 3: some were not, 130: cancelled."""
-    if output.exists() and not output.is_dir():
+    if output and output.exists() and not output.is_dir():
         raise typer.BadParameter("must be a folder", param_hint="--output")
 
     def show(event: str, job: Job, outcome: Outcome | None) -> None:
@@ -53,7 +55,11 @@ def convert(
     outcomes = runner.run(inputs, output, show)
     count = Counter(o.status.value for o in outcomes)
     if as_json:
-        summary = {"output": str(output.resolve()), "summary": dict(count), "files": [o.as_dict() for o in outcomes]}
+        summary = {
+            "output": str(output.resolve()) if output else None,
+            "summary": dict(count),
+            "files": [o.as_dict() for o in outcomes],
+        }
         typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
         typer.echo(", ".join(f"{n} {s}" for s, n in count.items()) or "Nothing to convert")

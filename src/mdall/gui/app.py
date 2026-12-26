@@ -124,9 +124,13 @@ def window() -> None:
 
     async def choose_output() -> None:
         if paths := await pick(folder=True):
-            session.output = Path(paths[0])
-            output.set_text(str(session.output))
-            session.save()
+            set_output(Path(paths[0]))
+
+    def set_output(path: Path | None) -> None:
+        session.output = path
+        output.set_text(str(path) if path else t("beside"))
+        beside.set_visibility(path is not None)
+        session.save()
 
     def set_language(e) -> None:
         session.language = e.value
@@ -155,6 +159,7 @@ def window() -> None:
             ui.notify(t(key, **values), type="negative", multi_line=True, timeout=8000)
         convert.set_visibility(not session.running)
         convert.set_enabled(bool(session.sources))
+        open_folder.set_enabled(session.folder is not None)
         stop.set_visibility(session.running)
         stop.set_enabled(not session.stopping)
         stop.set_text(t("stopping" if session.stopping else "stop"))
@@ -206,7 +211,9 @@ def window() -> None:
             with ui.row().classes("w-full items-center no-wrap"):
                 with ui.column().classes("gap-0 grow"):
                     ui.label(t("output")).classes("font-semibold")
-                    output = ui.label(str(session.output)).classes("path quiet")
+                    output = ui.label(str(session.output or t("beside"))).classes("path quiet")
+                    beside = ui.button(t("use_beside"), on_click=lambda: set_output(None)).props("flat no-caps dense size=sm")
+                    beside.set_visibility(session.output is not None)
                 ui.button(t("choose"), on_click=choose_output).props("flat no-caps dense")
             ui.switch(t("ocr"), value=session.ocr, on_change=set_ocr)
             ui.switch(t("force")).bind_value(session, "force")
@@ -218,9 +225,8 @@ def window() -> None:
                 ui.label(t("results")).classes("text-xl font-semibold").props('role="heading" aria-level="2"')
                 counter = ui.label().classes("quiet").props('role="status"')
                 ui.space()
-                ui.button(t("open_folder"), icon="folder_open", on_click=lambda: open_path(str(session.output))).props(
-                    "flat no-caps"
-                )
+                open_folder = ui.button(t("open_folder"), icon="folder_open", on_click=lambda: open_path(str(session.folder)))
+                open_folder.props("flat no-caps")
             progress = ui.linear_progress(show_value=False).props("rounded")
             filters = ui.row().classes("gap-1")
             hint = ui.label(t("preview_hint")).classes("quiet")

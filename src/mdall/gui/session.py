@@ -22,7 +22,7 @@ def settings_file() -> Path:
 class Session:
     def __init__(self) -> None:
         self.sources: list[Path] = []
-        self.output = Path.home() / "Documents" / "mdall"
+        self.output: Path | None = None  # None: next to the originals
         self.ocr = True
         self.force = False
         self.language: str | None = None
@@ -38,14 +38,14 @@ class Session:
     def _load(self) -> None:
         try:
             saved = json.loads(settings_file().read_text("utf-8"))
-            self.output = Path(saved["output"])
+            self.output = Path(saved["output"]) if saved["output"] else None
             self.language = saved.get("language")
             self.ocr = bool(saved.get("ocr", True))
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
     def save(self) -> None:
-        data = {"output": str(self.output), "language": self.language, "ocr": self.ocr}
+        data = {"output": str(self.output) if self.output else None, "language": self.language, "ocr": self.ocr}
         try:
             settings_file().parent.mkdir(parents=True, exist_ok=True)
             settings_file().write_text(json.dumps(data, ensure_ascii=False), "utf-8")
@@ -64,7 +64,8 @@ class Session:
             self.error = ("missing", {"path": str(gone)})
             return
         try:
-            self.output.mkdir(parents=True, exist_ok=True)
+            if self.output:
+                self.output.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             self.error = ("bad_output", {"error": e.strerror or str(e)})
             return
@@ -74,7 +75,7 @@ class Session:
         self._thread = threading.Thread(target=self._run, args=(self._runner, list(self.sources), self.output), daemon=True)
         self._thread.start()
 
-    def _run(self, runner: Runner, sources: list[Path], output: Path) -> None:
+    def _run(self, runner: Runner, sources: list[Path], output: Path | None) -> None:
         try:
             if not runner.run(sources, output, lambda *event: self._events.put(event)):
                 self.error = ("nothing", {})
@@ -109,6 +110,12 @@ class Session:
                 row["codes"] = list(dict.fromkeys([outcome.error_code, *codes] if outcome.error_code else codes))
             else:
                 row["status"] = "running" if event == "started" else "queued"
+
+    @property
+    def folder(self) -> Path | None:
+        """The folder to open: the chosen one, or the one of the first result."""
+        first = next((r["output"] for r in self.rows.values() if r["output"]), None)
+        return self.output or (Path(first).parent if first else None)
 
     @property
     def count(self) -> Counter[str]:

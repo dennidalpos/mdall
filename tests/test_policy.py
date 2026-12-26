@@ -40,6 +40,6 @@ def test_no_network(tmp_path, monkeypatch):
     done = 0
     for job in plan([source], out):
         digest = writer.sha256(job.source)
-        done += worker.convert_job(job, out, options, digest, "x").status in ("ok", "partial")
+        done += worker.convert_job(job, options, digest, "x").status in ("ok", "partial")
     assert done >= 18
     assert used == []

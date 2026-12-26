@@ -7,6 +7,8 @@ import os
 import re
 import shutil
 import uuid
+from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -14,6 +16,7 @@ from urllib.parse import quote
 import yaml
 
 from .. import __version__
+from . import formats
 from .models import ASSET_SCHEME, Job, Options, Outcome, Result, Status
 from .resources import long_path
 from .textio import table
@@ -46,8 +49,62 @@ def fingerprint(job: Job, options: Options, source_hash: str, media: bool) -> st
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
-def target_of(out: Path, job: Job) -> Path:
-    return long_path(out / (job.rel + ".md"))
+def names(job: Job) -> tuple[Path, Path]:
+    """The two possible names of the Markdown file: report.md and report.pdf.md."""
+    return long_path(job.folder / f"{base_of(job.name)}.md"), long_path(job.folder / f"{job.name}.md")
+
+
+def base_of(name: str) -> str:
+    extension = formats.extension_of(name)
+    return name[: -len(extension) - 1] or name if extension else name
+
+
+def assets_of(target: Path) -> Path:
+    return target.with_name(target.name[:-3] + ".assets")
+
+
+def is_ours(path: Path) -> bool:
+    return read_header(path)[0] is not None
+
+
+def _made_from(path: Path, name: str) -> bool:
+    header, _ = read_header(path)
+    return header is not None and str(header.get("source", "")).rsplit("/", 1)[-1] == name
+
+
+def assign(jobs: list[Job]) -> list[Job]:
+    """Choose the names. report.pdf becomes report.md, next to report.docx it becomes report.pdf.md.
+
+    The other files of the source folder count even if they are not converted now, so the
+    name does not depend on what else is in the run.
+    """
+    near: dict[Path, Counter[str]] = {}
+
+    def siblings(folder: Path) -> Counter[str]:
+        if folder not in near:
+            try:
+                files = [p for p in long_path(folder).iterdir() if formats.extension_of(p.name) in formats.EXTENSIONS]
+            except OSError:
+                files = []
+            near[folder] = Counter(base_of(p.name).lower() for p in files if not (p.suffix.lower() == ".md" and is_ours(p)))
+        return near[folder]
+
+    def taken(short: Path, name: str) -> bool:
+        return not _made_from(short, name) if short.exists() else assets_of(short).exists()
+
+    wanted = Counter(str(names(job)[0]).lower() for job in jobs)
+    result = []
+    for job in jobs:
+        short, full = names(job)
+        base = base_of(job.name).lower()
+        contested = (
+            wanted[str(short).lower()] > 1
+            or siblings(job.source.parent)[base] > 1
+            or short.name == INDEX
+            or taken(short, job.name)
+        )
+        result.append(replace(job, target=full if contested else short))
+    return result
 
 
 def _seal(text: str) -> str:
@@ -71,12 +128,17 @@ def read_header(path: Path) -> tuple[dict | None, bool]:
     return header, header["output_sha256"] == _seal(text)
 
 
-def check_existing(out: Path, job: Job, mark: str, force: bool) -> tuple[Status | None, dict]:
+def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dict]:
     """None: convert. SKIPPED: up to date. CONFLICT: would overwrite someone's text."""
-    target = target_of(out, job)
-    if force or not target.exists():
-        return None, {}
+    target = job.target
+    if not target.exists():
+        # A folder with the name we need, but no Markdown file of ours, belongs to someone else.
+        return (Status.CONFLICT if assets_of(target).exists() else None), {}
     header, untouched = read_header(target)
+    if header is None and assets_of(target).exists():
+        return Status.CONFLICT, {}
+    if force:
+        return None, {}
     if header is None:
         return Status.CONFLICT, {}
     if header.get("fingerprint") == mark:
@@ -84,17 +146,29 @@ def check_existing(out: Path, job: Job, mark: str, force: bool) -> tuple[Status 
     return (None if untouched else Status.CONFLICT), header
 
 
-def write(out: Path, job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tuple[Path, Status]:
-    target = target_of(out, job)
+def _drop_old_name(job: Job) -> None:
+    """The same document may have been written with the other name, when it had no namesake."""
+    for path in names(job):
+        if path not in (job.target, long_path(job.source)) and _made_from(path, job.name) and read_header(path)[1]:
+            path.unlink()
+            shutil.rmtree(assets_of(path), ignore_errors=True)
+
+
+def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tuple[Path, Status]:
+    target = job.target
     target.parent.mkdir(parents=True, exist_ok=True)
     warnings = [*job.warnings, *result.warnings]
     status = Status.PARTIAL if any(w.loss for w in warnings) else Status.OK
     body = result.markdown.replace("\r\n", "\n").replace("\r", "\n").strip()
-    assets = target.with_name(target.name[:-3] + ".assets")
+    assets = assets_of(target)
+    original = f"original.{fmt}"
+    if original in result.assets and job.folder == job.source.parent:
+        del result.assets[original]  # the picture is already there
+        body = body.replace(ASSET_SCHEME + original, quote(job.source.name))
     body = body.replace(ASSET_SCHEME, quote(assets.name) + "/")
     header = {
         "source": job.label,
-        "title": result.title or Path(job.rel).name,
+        "title": result.title or job.name,
         "format": fmt,
         "status": status.value,
         **{k: v for k, v in result.metadata.items() if v not in (None, "", [], {})},
@@ -125,6 +199,7 @@ def write(out: Path, job: Job, result: Result, fmt: str, source_hash: str, mark:
         os.replace(stage / "md", target)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    _drop_old_name(job)
     return target, status
 
 

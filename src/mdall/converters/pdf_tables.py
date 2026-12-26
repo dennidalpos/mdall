@@ -14,7 +14,7 @@ from statistics import median
 
 import pypdfium2 as pdfium
 
-from ..core.textio import cell, table
+from ..core.textio import squeeze, table
 
 _MAX_CHARS = 20_000
 
@@ -69,6 +69,14 @@ def lines_of(textpage: pdfium.PdfTextPage) -> list[Line]:
     return lines
 
 
+def as_form(lines: list[Line]) -> str:
+    """Receipts and forms row by row, so that each amount stays with its label. Empty for prose."""
+    cells = [c.text for line in lines for c in line.cells]
+    if sum(len(c) for c in cells if len(c) > 45) > 0.3 * sum(map(len, cells)):
+        return ""
+    return "\n".join("   ".join(c.text for c in line.cells) for line in lines)
+
+
 def _columns(block: list[Line]) -> list[tuple[float, float]]:
     spans: list[tuple[float, float]] = []
     for left, right in sorted((c.left, c.right) for line in block for c in line.cells):
@@ -109,6 +117,34 @@ def grids(lines: list[Line]) -> list[list[list[str]]]:
     return found
 
 
+def definitions(lines: list[Line]) -> list[list[list[str]]]:
+    """Runs of at least three short terms, each with its description in a second column."""
+    found: list[list[list[str]]] = []
+    rows: list[list[str]] = []
+    first = second = last = 0.0
+    for line in [*lines, Line(-1e9, 1, [])]:
+        at = [c.left for c in line.cells]
+        close = bool(rows) and last - line.y <= 3 * line.size
+        if close and len(at) == 1 and abs(at[0] - second) < 3:
+            rows[-1][1] += f" {line.cells[0].text}"
+        elif close and len(at) == 2 and abs(at[0] - first) < 3 and abs(at[1] - second) < 3:
+            rows.append([c.text for c in line.cells])
+        else:
+            if len(rows) >= 3:
+                found.append(rows)
+            rows = [[c.text for c in line.cells]] if len(at) == 2 else []
+            first, second = at if rows else (0.0, 0.0)
+        last = line.y
+    return [rows for rows in found if _are_terms([row[0] for row in rows])]
+
+
+def _are_terms(texts: list[str]) -> bool:
+    """Not list numbers, bullets, or the left column of a page of prose."""
+    short = all(len(t) <= 40 for t in texts) and sum(map(len, texts)) / len(texts) <= 25
+    named = sum(len(re.sub(r"[\W\d_]", "", t)) >= 2 and not t[0].islower() for t in texts)
+    return short and named >= 0.8 * len(texts)
+
+
 _TABLE = re.compile(r"(?:^[ ]*\|.*(?:\n|\Z))+", re.M)
 
 
@@ -127,28 +163,148 @@ def _replace_merged(markdown: str, rows: list[list[str]]) -> str | None:
     return None
 
 
-def rebuild(markdown: str, textpage: pdfium.PdfTextPage) -> tuple[str, int, int]:
+_AMOUNT = re.compile(r"[-+*]?\d[\d.,/:%€-]*")
+
+
+def _tokens(text: str) -> list[str]:
+    return text.replace("<br>", " ").split()
+
+
+def _is_list(run: list[Line]) -> bool:
+    """Every line is an entry of its own, with amounts. Wrapped text is not."""
+    first = _columns(run)[0][1]
+    named = sum(line.cells[0].left <= first for line in run)
+    amounts = sum(any(_AMOUNT.fullmatch(c.text) for c in line.cells[1:]) for line in run)
+    return named >= 0.8 * len(run) and amounts >= 0.5 * len(run)
+
+
+def _split_row(cells: list[str], lines: list[Line]) -> list[list[str]] | None:
+    """The lines of the page that were merged in one row. Every word stays in its column."""
+    left = [Counter(_tokens(c)) for c in cells]
+    whole = sum(left, Counter())
+    run: list[Line] = []
+    for start in range(len(lines)):
+        used: Counter[str] = Counter()
+        end = start
+        while end < len(lines) and (more := used + Counter(w for c in lines[end].cells for w in c.text.split())) <= whole:
+            used, end = more, end + 1
+        if end - start > len(run):
+            run, covered = lines[start:end], used.total()
+    if len(run) < 3 or covered < 0.8 * whole.total() or not _is_list(run):
+        return None
+    columns = _columns(run)
+    places = [[next(i for i, (a, b) in enumerate(columns) if a <= c.left <= b) for c in line.cells] for line in run]
+    groups = [Counter[str]() for _ in columns]
+    for line, at in zip(run, places, strict=True):
+        for cell, column in zip(line.cells, at, strict=True):
+            groups[column].update(cell.text.split())
+    # Both sides go from left to right, and a cell can hold more than one group.
+    target, cell_at = [], 0
+    for group in groups:
+        while cell_at < len(cells) and not group <= left[cell_at]:
+            cell_at += 1
+        if cell_at == len(cells):
+            return None
+        left[cell_at] -= group
+        target.append(cell_at)
+    rows = []
+    for line, at in zip(run, places, strict=True):
+        row = [""] * len(cells)
+        for cell, column in zip(line.cells, at, strict=True):
+            row[target[column]] = f"{row[target[column]]} {cell.text}".strip()
+        rows.append(row)
+    if any(left):  # words of a cell that goes on below the list
+        rows.append(
+            [" ".join(w for w in dict.fromkeys(_tokens(c)) for _ in range(rest[w])) for c, rest in zip(cells, left, strict=True)]
+        )
+    return rows
+
+
+def _split_rows(markdown: str, lines: list[Line]) -> tuple[str, int]:
+    result: list[str] = []
+    done = held = 0
+    for text in markdown.split("\n"):
+        cells = re.split(r"(?<!\\)\|", text.strip()[1:-1]) if text.startswith("|") and text.rstrip().endswith("|") else []
+        rows = _split_row(cells, lines) if sum(len(_tokens(c)) >= 3 for c in cells) >= 2 else None
+        if rows is None:
+            # The separator must stay under the first row of the table.
+            if held and set(text) <= set("|-: "):
+                result.insert(held, text)
+            else:
+                result.append(text)
+            held = 0
+            continue
+        opens = not result or not result[-1].startswith("|")
+        held = len(result) + 1 if opens else 0
+        result += [f"|{'|'.join(row)}|" for row in rows]
+        done += 1
+    return "\n".join(result), done
+
+
+_MARKS = re.compile(r"#+|[-*+]")
+
+
+def _place(markdown: str, wanted: list[str]) -> tuple[int, int] | None:
+    """The only stretch of text made of exactly these words, in any order."""
+    tokens = [m for m in re.finditer(r"\S+", markdown) if not _MARKS.fullmatch(m[0])]
+    size = len(wanted)
+    diff = Counter(wanted)
+    places = []
+    for i, token in enumerate(tokens):
+        for word, step in ((token[0], -1), (tokens[i - size][0] if i >= size else None, 1)):
+            if word is not None:
+                diff[word] += step
+                if not diff[word]:
+                    del diff[word]
+        if not diff:
+            places.append((tokens[i - size + 1].start(), token.end()))
+    if len(places) != 1:
+        return None
+    start, end = places[0]
+    line = markdown.rfind("\n", 0, start) + 1
+    return (line if not markdown[line:start].strip("#-*+ ") else start), end
+
+
+def _put(markdown: str, start: int, end: int, rows: list[list[str]]) -> str:
+    return f"{markdown[:start].rstrip()}\n\n{table(rows)}\n\n{markdown[end:].lstrip()}".strip()
+
+
+def _in_tables(markdown: str, rows: list[list[str]]) -> bool:
+    """Most of these cells are already in a table."""
+    lines = " ".join(line for line in markdown.split("\n") if line.lstrip().startswith("|"))
+    lines = squeeze(lines.replace("<br>", ""))
+    texts = [t for row in rows for t in row if t]
+    return sum(squeeze(t) in lines for t in texts) >= 0.6 * len(texts)
+
+
+def rebuild(markdown: str, lines: list[Line]) -> tuple[str, int, int]:
     """Return (markdown, tables rebuilt, tables left as plain text)."""
     done = doubts = 0
-    for rows in grids(lines_of(textpage)):
+    for rows in grids(lines):
         words = " ".join(t for row in rows for t in row if t).split()
         if len(words) > 2000:
             continue
         pattern = r"(?:#+\s+)?" + r"(?:\s|#)+".join(map(re.escape, words))
         places = list(re.finditer(r"(?<![^\s])" + pattern + r"(?!\S)", markdown))
         if len(places) == 1:
-            start, end = places[0].span()
-            markdown = f"{markdown[:start].rstrip()}\n\n{table(rows)}\n\n{markdown[end:].lstrip()}".strip()
+            markdown = _put(markdown, *places[0].span(), rows)
             done += 1
-            continue
-        if (swapped := _replace_merged(markdown, rows)) is not None:
+        elif (swapped := _replace_merged(markdown, rows)) is not None:
             markdown = swapped
             done += 1
-            continue
-        in_tables = " ".join(line for line in markdown.split("\n") if line.lstrip().startswith("|"))
-        texts = [t for row in rows for t in row if t]
-        if len(rows[0]) >= 3 and sum(cell(t) in in_tables for t in texts) < 0.6 * len(texts):
+        elif len(rows[0]) >= 3 and not _in_tables(markdown, rows):
             doubts += 1
+    for rows in definitions(lines):
+        if _in_tables(markdown, rows):
+            continue
+        # The layout engine reads all the terms first, then all the descriptions.
+        if place := _place(markdown, " ".join(t for row in rows for t in row).split()):
+            markdown = _put(markdown, *place, rows)
+            done += 1
+        else:
+            doubts += 1
+    markdown, split = _split_rows(markdown, lines)
+    done += split
     # Several cells of one row with line breaks: probably more rows merged into one.
     doubts += any(line.startswith("|") and len(re.findall(r"<br>[^|]*\|", line)) >= 2 for line in markdown.split("\n"))
     return markdown, done, doubts

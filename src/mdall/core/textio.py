@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+import re
 
 _BOMS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -50,6 +51,11 @@ def fence(text: str, language: str = "") -> str:
     while ticks in text:
         ticks += "`"
     return f"{ticks}{language}\n{text.rstrip()}\n{ticks}"
+
+
+def squeeze(text: str) -> str:
+    """Letters and digits only, to compare texts that differ in spaces and punctuation."""
+    return re.sub(r"[\W_]", "", text.lower())
 
 
 def cell(text: object) -> str:

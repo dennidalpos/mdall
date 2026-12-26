@@ -3,12 +3,15 @@
 import pypdfium2 as pdfium
 import pytest
 from conftest import convert
+from PIL import Image, ImageDraw
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
-from mdall.converters.pdf_tables import rebuild
+from mdall.converters.pdf_clean import unbox_images
+from mdall.converters.pdf_tables import Cell, Line, lines_of, rebuild
 
 ROWS = [["Voce", "Q1", "Q2"], ["Ricavi netti", "10", "20"], ["Costi fissi", "5", "7"], ["Margine", "5", "13"]]
 
@@ -21,7 +24,7 @@ def test_rows_merged_between_rules_are_split(tmp_path):
     )
     text = Paragraph("Testo normale prima e dopo. " * 9, getSampleStyleSheet()["BodyText"])
     SimpleDocTemplate(str(source / "a.pdf"), pagesize=A4).build([text, Table(ROWS, colWidths=110, style=rules), text])
-    done = convert(source, tmp_path / "out")
+    done = convert(source)
     assert "| Costi fissi | 5 | 7 |" in done.text("a.pdf")
     assert done.text("a.pdf").count("Margine") == 1
 
@@ -34,7 +37,7 @@ def page(tmp_path):
             c.drawString(72 + col * 130, 700 - r * 16, text)
     c.save()
     document = pdfium.PdfDocument(tmp_path / "t.pdf")
-    yield document[0].get_textpage()
+    yield lines_of(document[0].get_textpage())
     document.close()
 
 
@@ -67,5 +70,164 @@ def test_two_columns_of_prose_are_not_a_table(tmp_path):
             c.drawString(x, 700 - r * 14, "Una riga di prosa abbastanza lunga da colonna")
     c.save()
     document = pdfium.PdfDocument(tmp_path / "t.pdf")
-    assert rebuild("testo", document[0].get_textpage()) == ("testo", 0, 0)
+    assert rebuild("testo", lines_of(document[0].get_textpage())) == ("testo", 0, 0)
     document.close()
+
+
+def manual(path):
+    """Eight pages with a running header and footer, bookmarks and a box that comes back at the bottom."""
+    c = canvas.Canvas(str(path), pagesize=A4)
+    for number in range(1, 9):
+        c.setFont("Helvetica", 9)
+        c.drawString(400, 800, "Manuale di prova")
+        c.drawString(72, 40, f"Documento riservato   Pagina {number} di 8")
+        c.setFont("Helvetica-Bold", 14)
+        c.bookmarkPage(f"c{number}")
+        c.bookmarkPage(f"s{number}")
+        c.addOutlineEntry(f"Capitolo {number}", f"c{number}", level=0)
+        c.drawString(72, 740, f"Capitolo {number}")
+        c.addOutlineEntry(f"Sezione {number}", f"s{number}", level=1)
+        c.drawString(72, 700, f"Sezione {number}")
+        c.setFont("Helvetica", 11)
+        for row in range(6):
+            c.drawString(72, 660 - row * 14, f"Riga {row} del capitolo {number}, con un testo diverso in ogni pagina.")
+        if number in (3, 5):
+            c.drawString(110, 100, "Azione richiesta: spegnere la macchina prima di aprire")
+            c.drawString(110, 86, "il coperchio, altrimenti si rischiano danni gravi.")
+        c.showPage()
+    c.save()
+
+
+@pytest.fixture(scope="module")
+def converted(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("manual")
+    (folder / "in").mkdir()
+    manual(folder / "in" / "m.pdf")
+    return convert(folder / "in")
+
+
+def test_box_repeated_on_near_pages_is_kept(converted):
+    assert converted.text("m.pdf").count("spegnere la macchina") == 2
+
+
+def test_running_header_and_footer_are_removed_without_a_warning(converted):
+    text = converted.text("m.pdf")
+    assert "Documento riservato" not in text and "Manuale di prova" not in text
+    assert "text_coverage_low" not in converted.codes("m.pdf")
+
+
+def test_heading_levels_come_from_the_bookmarks(converted):
+    text = converted.text("m.pdf")
+    assert "\n# Capitolo 4\n" in text and "\n## Sezione 4\n" in text
+
+
+def test_terms_and_descriptions_are_kept_together(tmp_path):
+    c = canvas.Canvas(str(tmp_path / "t.pdf"), pagesize=A4)
+    rows = [
+        ("Nome", "Il nome del file."),
+        ("Stato", "Lo stato attuale,"),
+        ("", "aggiornato alla fine."),
+        ("Data", "Il giorno."),
+    ]
+    for r, (term, description) in enumerate(rows):
+        c.drawString(72, 700 - r * 20, term)
+        c.drawString(220, 700 - r * 20, description)
+    c.save()
+    document = pdfium.PdfDocument(tmp_path / "t.pdf")
+    lines = lines_of(document[0].get_textpage())
+    document.close()
+    by_column = "Prima\n\nNome Stato Data\n\nIl nome del file. Lo stato attuale, aggiornato alla fine. Il giorno.\n\nDopo"
+    text, done, doubts = rebuild(by_column, lines)
+    assert (done, doubts) == (1, 0)
+    assert "| Stato | Lo stato attuale, aggiornato alla fine. |" in text
+    assert text.startswith("Prima") and text.endswith("Dopo")
+    changed = by_column.replace("giorno", "mese")
+    assert rebuild(changed, lines) == (changed, 0, 1)
+
+
+def test_numbered_steps_are_not_terms(tmp_path):
+    c = canvas.Canvas(str(tmp_path / "t.pdf"), pagesize=A4)
+    for r in range(4):
+        c.drawString(72, 700 - r * 16, f"{r + 1}.")
+        c.drawString(95, 700 - r * 16, "Premere il pulsante e attendere la fine.")
+    c.save()
+    document = pdfium.PdfDocument(tmp_path / "t.pdf")
+    assert rebuild("testo", lines_of(document[0].get_textpage())) == ("testo", 0, 0)
+    document.close()
+
+
+def test_only_boxed_images_leave_their_table():
+    assert unbox_images("a\n\n|![x](i.png)|\n|---|\n\nb").split() == ["a", "![x](i.png)", "b"]
+    real = "|![x](i.png)|\n|---|\n|Didascalia|"
+    assert unbox_images(real) == real
+
+
+def scanner(path, lines):
+    """A picture of the page under invisible text, as scanner apps make."""
+    c = canvas.Canvas(str(path), pagesize=A4)
+    picture = Image.new("RGB", (400, 560), "white")
+    ImageDraw.Draw(picture).rectangle((40, 40, 360, 60), fill="black")
+    c.drawImage(ImageReader(picture), 0, 0, *A4)
+    c.setFillAlpha(0)
+    for y, size, cells in lines:
+        c.setFont("Helvetica", size)
+        for x, text in cells:
+            c.drawString(x, y, text)
+    c.save()
+
+
+def test_scanner_text_keeps_the_rows_of_a_receipt(tmp_path):
+    rows = [("Voce prima", "110,00"), ("Voce seconda", "25,50"), ("Voce terza", "4,00"), ("TOTALE", "139,50")]
+    # Sizes change from line to line, as recognized text does: they are not headings.
+    scanner(tmp_path / "r.pdf", [(700 - i * 60, 10 + i * 4 % 9, [(60, a), (420, b)]) for i, (a, b) in enumerate(rows)])
+    done = convert(tmp_path)
+    text = done.text("r.pdf")
+    for label, amount in rows:
+        assert f"\n{label}   {amount}\n" in text
+    assert "\n#" not in text
+    assert done.codes("r.pdf") == {"scanner_text"}
+
+
+def test_scanner_text_of_a_book_is_not_split_in_rows(tmp_path):
+    prose = "Una riga lunga di un libro, che occupa quasi tutta la larghezza della pagina"
+    scanner(tmp_path / "p.pdf", [(700 - i * 16, 10 + i % 3, [(60, f"{prose} {i}.")]) for i in range(12)])
+    done = convert(tmp_path)
+    assert f"{prose} 7." in done.text("p.pdf") and "\n#" not in done.text("p.pdf")
+    assert done.codes("p.pdf") == {"scanner_text"}
+
+
+def test_merged_rows_with_amounts_are_split_and_words_stay_in_their_column():
+    lines = [
+        Line(700 - i * 15, 10, [Cell(x, x + 30, text) for x, text in cells])
+        for i, cells in enumerate(
+            [
+                [(50, "A1"), (100, "Prima voce"), (300, "11,10"), (500, "1.111,00")],
+                [(50, "B2"), (100, "Seconda"), (300, "22,20"), (500, "44,40")],
+                [(50, "C3"), (100, "Terza"), (400, "5,50")],
+                [(50, "D4"), (100, "Quarta"), (400, "6,60")],
+            ]
+        )
+    ]
+    merged = "|A1 B2 C3 D4|Prima voce Seconda Terza Quarta"
+    merged += "|11,10<br><br>22,20|5,50 6,60 77,70|1.111,00 44,40|"
+    rows = [
+        "|A1|Prima voce|11,10||1.111,00|",
+        "|B2|Seconda|22,20||44,40|",
+        "|C3|Terza||5,50||",
+        "|D4|Quarta||6,60||",
+        "||||77,70||",
+    ]
+    head = "|Voce|Descrizione|Valore|Trattenute|Competenze|\n|---|---|---|---|---|\n"
+    assert rebuild(head + merged, lines) == (head + "\n".join(rows), 1, 0)
+    # Without a header the separator goes under the first row.
+    assert rebuild(f"{merged}\n|---|---|---|---|---|", lines)[0].split("\n")[:3] == [rows[0], "|---|---|---|---|---|", rows[1]]
+
+
+def test_wrapped_cells_are_not_split():
+    lines = [
+        Line(700, 10, [Cell(50, 90, "Stato del"), Cell(200, 300, "Lo stato attuale")]),
+        Line(688, 10, [Cell(50, 90, "documento"), Cell(200, 300, "del documento, che")]),
+        Line(676, 10, [Cell(50, 90, "corrente"), Cell(200, 300, "cambia nel tempo")]),
+    ]
+    row = "|Stato del documento corrente|Lo stato attuale del documento, che cambia nel tempo|"
+    assert row in rebuild(f"|Campo|Descrizione|\n|---|---|\n{row}", lines)[0]

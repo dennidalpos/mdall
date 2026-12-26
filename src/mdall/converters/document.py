@@ -52,6 +52,18 @@ def _uncalculated(data: bytes) -> int:
         return sum(len(_FORMULA.findall(z.read(n))) for n in sheets)
 
 
+def _tidy_spaces(document) -> None:
+    """Drop the spaces used to place text on the page. They mean nothing to a reader of the text."""
+    from docling_core.types.doc.labels import DocItemLabel
+
+    for item in document.texts:
+        if item.label not in (DocItemLabel.CODE, DocItemLabel.FORMULA):
+            text = re.sub(r" *\n *", "\n", re.sub(r"[ \t\xa0]{2,}", " ", item.text))
+            # A piece of a sentence, such as a bold word, needs the space next to it.
+            part = item.parent and getattr(item.parent.resolve(document), "label", "") == "inline"
+            item.text = text if part else text.strip()
+
+
 def convert(job: Job, options: Options, ext: str) -> Result:
     return convert_bytes(job.source.read_bytes(), Path(job.rel).stem, ext)
 
@@ -70,6 +82,8 @@ def convert_bytes(data: bytes, stem: str, ext: str) -> Result:
         data = text.encode()
     stream = DocumentStream(name=f"document.{_RENAME.get(ext, ext)}", stream=io.BytesIO(data))
     document = _converter().convert(stream).document
+    if ext[:2] in ("do", "od", "ot"):
+        _tidy_spaces(document)
 
     for number, picture in enumerate(document.pictures, 1):
         try:

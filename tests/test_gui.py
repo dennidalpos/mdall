@@ -15,9 +15,7 @@ from mdall.gui.session import Session
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "settings_file", lambda: tmp_path / "settings.json")
-    s = Session()
-    s.output = tmp_path / "out"
-    return s
+    return Session()
 
 
 def finish(s: Session) -> None:
@@ -43,6 +41,8 @@ def test_convert_and_report(session, tmp_path):
     assert session.count == {"ok": 1, "unsupported": 1}
     assert session.rows["b.exe"]["codes"] == ["unsupported_format"]
     assert session.finished == 2
+    assert session.rows["a.txt"]["output"] == str(tmp_path / "a.md")
+    assert session.folder == tmp_path
 
 
 def test_missing_source_and_empty_folder(session, tmp_path):
@@ -59,7 +59,8 @@ def test_missing_source_and_empty_folder(session, tmp_path):
 
 
 def test_settings_survive(session, tmp_path):
-    session.language, session.ocr = "en", False
+    assert session.output is None
+    session.language, session.ocr, session.output = "en", False, tmp_path / "out"
     session.save()
     again = Session()
     assert (again.language, again.ocr, again.output) == ("en", False, tmp_path / "out")

@@ -31,25 +31,36 @@ def _ignored(name: str) -> bool:
     return name.lower() in _IGNORED_FILES or name.startswith("~$")
 
 
-def plan(inputs: Iterable[Path], out: Path) -> list[Job]:
-    """Turn files and folders into jobs, each with its own path in the output folder."""
-    out = out.resolve()
+def _is_output(path: Path) -> bool:
+    """Something mdall wrote: its Markdown files, and the pictures next to them."""
+    if path.suffix.lower() == ".assets":
+        return writer.is_ours(long_path(path.with_suffix(".md")))
+    return path.suffix.lower() == ".md" and writer.is_ours(long_path(path))
+
+
+def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
+    """Turn files and folders into jobs. Without `out` each Markdown file goes next to its source."""
+    out = out.resolve() if out else None
     inputs = [Path(p).resolve() for p in inputs]
     found: list[tuple[Path, str]] = []
     folders = [p for p in inputs if p.is_dir()]
     for item in inputs:
         if item.is_file():
-            found.append((item, item.name))
+            if not _is_output(item):
+                found.append((item, item.name))
             continue
         if not item.is_dir():
             raise FileNotFoundError(str(item))
         prefix = f"{item.name or item.drive.rstrip(':')}/" if len(folders) > 1 or len(inputs) > 1 else ""
         for base, dirs, files in os.walk(item):
             here = Path(base)
-            dirs[:] = sorted(d for d in dirs if d.lower() not in _IGNORED_DIRS and here / d != out)
+            dirs[:] = sorted(d for d in dirs if d.lower() not in _IGNORED_DIRS and here / d != out and not _is_output(here / d))
             for name in sorted(files):
                 # Do not feed our own output back when it is mixed with the sources.
-                if not _ignored(name) and not (here == out or out in here.parents):
+                if _ignored(name) or _is_output(here / name) or (out and (here == out or out in here.parents)):
+                    continue
+                # A Markdown file needs no Markdown file next to it.
+                if out or not name.lower().endswith((".md", ".markdown")):
                     found.append((here / name, prefix + (here / name).relative_to(item).as_posix()))
     jobs, taken, seen = [], set(), set()
     for source, rel in found:
@@ -60,8 +71,13 @@ def plan(inputs: Iterable[Path], out: Path) -> list[Job]:
             tag = hashlib.sha256(str(source.parent).encode()).hexdigest()[:6]
             rel = f"{Path(rel).stem}-{tag}{Path(rel).suffix}"
         taken.add(rel.lower())
-        jobs.append(Job(source, rel, rel))
-    return jobs
+        jobs.append(Job(source, rel, rel, folder=(out / rel).parent if out else source.parent))
+    return writer.assign(jobs)
+
+
+def _parent(rel: str, archive: str) -> Path:
+    """The folder of a file inside its archive."""
+    return Path(rel.removeprefix(f"{archive}.contents/")).parent
 
 
 class _Board:
@@ -145,13 +161,16 @@ class Runner:
     def cancel(self) -> None:
         self._cancel.set()
 
-    def run(self, inputs: Iterable[Path], out: Path, on_event: Event | None = None) -> list[Outcome]:
-        """Convert everything. `on_event` gets ("queued" | "started" | "finished", job, outcome)
+    def run(self, inputs: Iterable[Path], out: Path | None = None, on_event: Event | None = None) -> list[Outcome]:
+        """Convert everything, next to the sources or in the folder `out`.
+
+        `on_event` gets ("queued" | "started" | "finished", job, outcome)
         and can be called from several threads."""
         emit = on_event or (lambda *_: None)
-        out = Path(out).resolve()
+        out = Path(out).resolve() if out else None
         jobs = plan(inputs, out)
-        out.mkdir(parents=True, exist_ok=True)
+        if out:
+            out.mkdir(parents=True, exist_ok=True)
         todo = _Board()
         outcomes: dict[str, Outcome] = {}
         for job in jobs:
@@ -170,7 +189,7 @@ class Runner:
                                 outcome = Outcome(job.label, Status.CANCELLED)
                             else:
                                 emit("started", job, None)
-                                outcome, worker = self._one(job, out, Path(tmp), todo, emit, worker)
+                                outcome, worker = self._one(job, Path(tmp), todo, emit, worker)
                             outcomes[job.rel] = outcome
                             emit("finished", job, outcome)
                         finally:
@@ -198,34 +217,36 @@ class Runner:
         if errors:
             raise errors[0]
         ordered = [outcomes[rel] for rel in sorted(outcomes)]
-        if ordered:
+        if ordered and out:
             writer.write_index(out, ordered)
         return ordered
 
-    def _one(
-        self, job: Job, out: Path, tmp: Path, todo: _Board, emit: Event, worker: _Worker | None
-    ) -> tuple[Outcome, _Worker | None]:
+    def _one(self, job: Job, tmp: Path, todo: _Board, emit: Event, worker: _Worker | None) -> tuple[Outcome, _Worker | None]:
+        beside = job.folder == job.source.parent
         job = replace(job, source=long_path(job.source))
+        if beside:
+            job = replace(job, folder=job.source.parent)
         try:
             key, ext = formats.detect(job.source, job.source.name)
             if key == "archive" and job.depth < MAX_DEPTH:
                 folder = Path(tempfile.mkdtemp(dir=tmp))
                 children, warnings = expand(job, folder)
                 job = replace(job, warnings=(*job.warnings, *warnings))
-                for child in children:
+                inside = [replace(c, folder=job.folder / f"{job.name}.contents" / _parent(c.rel, job.rel)) for c in children]
+                for child in writer.assign(inside):
                     emit("queued", child, None)
                     todo.put(child)
             elif key == "archive":
                 job = replace(job, warnings=(Warn("archive_limit", f"Nested deeper than {MAX_DEPTH} archives, not opened"),))
             source_hash = writer.sha256(job.source)
             mark = writer.fingerprint(job, self.options, source_hash, key == "media")
-            state, header = writer.check_existing(out, job, mark, self.options.force)
+            state, header = writer.check_existing(job, mark, self.options.force)
         except ConversionError as e:
             status = Status.UNSUPPORTED if e.unsupported else Status.FAILED
             return Outcome(job.label, status, error=str(e), error_code=e.code), worker
         except OSError as e:
             return Outcome(job.label, Status.FAILED, error=e.strerror or str(e), error_code="unreadable"), worker
-        target = str(writer.target_of(out, job)).removeprefix("\\\\?\\")
+        target = str(job.target).removeprefix("\\\\?\\")
         if state is Status.SKIPPED:
             warnings = [str(w) for w in header.get("warnings") or []]
             return Outcome(job.label, state, target, str(header.get("title", "")), ext, warnings=warnings), worker
@@ -238,7 +259,7 @@ class Runner:
             worker = None
         worker = worker or _Worker()
         worker.jobs += 1
-        worker.conn.send((job, out, self.options, source_hash, mark))
+        worker.conn.send((job, self.options, source_hash, mark))
         waited = 0.0
         while True:
             try:

@@ -54,8 +54,8 @@ def test_docx(mixed):
     assert "| Ricavi" in text
     assert "Da verificare" in text
     assert "Intestazione aziendale" in text
-    assert "](relazione.docx.assets/image-1.png)" in text
-    assert (mixed.out / "relazione.docx.assets" / "image-1.png").stat().st_size > 0
+    assert "](relazione.assets/image-1.png)" in text
+    assert (mixed.source / "relazione.assets" / "image-1.png").stat().st_size > 0
 
 
 def test_xlsx_names_sheets_and_flags_formulas(mixed):
@@ -115,7 +115,7 @@ def test_pdf(mixed):
     assert "| Costi fissi | 5 | 7 | 12 |" in second
     assert second.index("Dettaglio prima") < second.index("| Margine |") < second.index("Conclusione dopo")
     assert mixed.codes(PDF) == {"table_rebuilt"}
-    assert read_header(mixed.out / f"{PDF}.md")[0]["pages"] == 2
+    assert read_header(mixed.path(PDF))[0]["pages"] == 2
 
 
 def test_scanned_pdf(mixed):
@@ -132,7 +132,8 @@ def test_images(mixed, name):
     text = mixed.text(name)
     assert "La società è già attiva perché più veloce." in text
     assert "ocr_used" in mixed.codes(name)
-    assert (mixed.out / f"{name}.assets").is_dir()
+    assert f"]({name})" in text
+    assert not mixed.path(name).with_suffix(".assets").exists()
 
 
 def test_media(mixed):
@@ -143,10 +144,11 @@ def test_media(mixed):
 
 
 def test_archive(mixed):
-    assert "Dentro lo zip" in mixed.text("archivio.zip.contents/doc/leggimi.md")
-    assert "annidato" in mixed.text("archivio.zip.contents/interno.zip.contents/dentro.txt")
+    assert "Dentro lo zip" in mixed.text("archivio.zip!/doc/leggimi.md")
+    assert "annidato" in mixed.text("archivio.zip!/interno.zip!/dentro.txt")
     assert mixed.codes("archivio.zip") == {"archive_member_skipped"}
-    assert not list(mixed.out.parent.rglob("fuori*"))
+    assert mixed.path("archivio.zip!/doc/leggimi.md") == mixed.source / "archivio.zip.contents/doc/leggimi.md"
+    assert not list(mixed.source.parent.rglob("fuori*"))
 
 
 @pytest.mark.parametrize(
@@ -161,14 +163,18 @@ def test_archive(mixed):
 )
 def test_failures_say_why(mixed, name, code):
     assert mixed.outcomes[name].error_code == code
-    assert not (mixed.out / f"{name}.md").exists()
+    source = mixed.source / name
+    assert not source.with_suffix(".md").exists() and not source.with_name(f"{name}.md").exists()
 
 
-def test_index(mixed):
-    index = mixed.text("_index").removesuffix("\n")
-    assert "[relazione.docx.md](<relazione.docx.md>)" in index
-    assert "programma.exe" in index.split("## Not converted")[1]
+def test_markdown_is_next_to_the_original_with_its_name(mixed):
+    for name, outcome in mixed.outcomes.items():
+        if outcome.output and "!/" not in name:
+            source = mixed.source / name
+            stem = source.name.removesuffix(".tar.gz").removesuffix(source.suffix)
+            assert mixed.path(name) == source.with_name(f"{stem}.md")
+    assert not (mixed.source / "_index.md").exists()
 
 
 def test_no_leftovers(mixed):
-    assert not [p for p in mixed.out.rglob(".mdall-*")]
+    assert not [p for p in mixed.source.rglob(".mdall-*")]

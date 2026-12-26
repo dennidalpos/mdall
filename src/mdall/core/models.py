@@ -29,6 +29,7 @@ LOSS = {
     "no_text_found": True,
     "ocr_low_confidence": True,
     "ocr_used": False,
+    "scanner_text": False,
     "speech_not_transcribed": True,
     "subtitles_unreadable": True,
     "table_rebuilt": False,
@@ -65,13 +66,19 @@ class Options:
 
 @dataclass(frozen=True)
 class Job:
-    """One file to convert. `rel` is its path in the output tree, with forward slashes."""
+    """One file to convert. `rel` identifies it, as a path with forward slashes."""
 
     source: Path
     rel: str
     label: str
     depth: int = 0
     warnings: tuple[Warn, ...] = ()
+    folder: Path | None = None  # where the Markdown goes
+    target: Path | None = None  # the Markdown file, see writer.assign
+
+    @property
+    def name(self) -> str:
+        return self.source.name if self.folder == self.source.parent else self.rel.rsplit("/", 1)[-1]
 
 
 @dataclass

@@ -17,13 +17,16 @@ import pypdfium2.raw as raw
 
 from ..core.models import ASSET_SCHEME, ConversionError, Job, Options, Result
 from ..core.resources import NO_WINDOW, java
+from ..core.textio import squeeze
 from . import ocr
-from .pdf_tables import rebuild
+from .pdf_clean import Headings, edges, running, strip_margin_lines, strip_margins, unbox_images, words
+from .pdf_tables import as_form, lines_of, rebuild
 
 _PAGE = "<!-- mdall-page-7f3a: %page-number% -->"
 _PAGE_RE = re.compile(r"<!-- mdall-page-7f3a: (\d+) -->")
 _IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(<?input_images/([^)>]+)>?\)")
-_WORD = re.compile(r"\w+")
+# A word split between two lines. PDFium marks most of the hyphens with a control character.
+_HYPHEN = re.compile(r"[\xad\x02\ufffe](?:\r?\n)?|(?<=[^\W\d_])-\r?\n(?=[^\W\d_])")
 # The layout engine writes Markdown for browsers. An agent reads the source, so keep plain characters.
 _ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"))
 _LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"})
@@ -46,6 +49,8 @@ def _layout(folder: Path, timeout: float) -> dict[int, str]:
     command += ["-o", "out", "-f", "markdown", "-q", "--image-output", "external"]
     # The default ratio (0.17) glues words together in justified text.
     command += ["--markdown-page-separator", _PAGE, "--space-ratio", "0.12"]
+    # Without this it also drops boxes and table rows that come back on a nearby page.
+    command += ["--include-header-footer"]
     done = subprocess.run(command, cwd=folder, capture_output=True, timeout=timeout, creationflags=NO_WINDOW, check=False)
     output = folder / "out" / "input.md"
     if done.returncode or not output.exists():
@@ -53,17 +58,32 @@ def _layout(folder: Path, timeout: float) -> dict[int, str]:
     markdown = output.read_text("utf-8").translate(_LIGATURES)
     for entity, char in _ENTITIES:
         markdown = markdown.replace(entity, char)
-    pieces = _PAGE_RE.split(markdown)
+    pieces = _PAGE_RE.split(unbox_images(markdown))
     return {int(number): text.strip() for number, text in zip(pieces[1::2], pieces[2::2], strict=True)}
 
 
-def _coverage(expected: str, actual: str) -> float:
+def _coverage(want: Counter[str], actual: str) -> float:
     """Share of the words of the text layer that are in the Markdown."""
-    want = Counter(_WORD.findall(expected.lower()))
-    if not want:
+    missing = want - words(actual)
+    if not missing:
         return 1.0
-    have = Counter(_WORD.findall(actual.lower()))
-    return sum(min(n, have[w]) for w, n in want.items()) / want.total()
+    # The text layer often has no space between two table cells: look for long words without spaces.
+    letters = squeeze(actual)
+    lost = sum(n for word, n in missing.items() if len(word) < 8 or squeeze(word) not in letters)
+    return 1 - lost / want.total()
+
+
+def _hidden_text(page: pdfium.PdfPage) -> bool:
+    """Scanners lay the text they recognize, invisible, over the picture of the page."""
+    hidden = total = 0
+    alpha = ctypes.c_uint()
+    rest = [ctypes.c_uint() for _ in range(3)]
+    for item in page.get_objects([raw.FPDF_PAGEOBJ_TEXT]):
+        total += 1
+        invisible = raw.FPDFTextObj_GetTextRenderMode(item.raw) == raw.FPDF_TEXTRENDERMODE_INVISIBLE
+        if invisible or (raw.FPDFPageObj_GetFillColor(item.raw, *rest, alpha) and alpha.value == 0):
+            hidden += 1
+    return hidden > 0.8 * total
 
 
 def _image_share(page: pdfium.PdfPage) -> float:
@@ -116,9 +136,21 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
     unread: list[int] = []
     empty: list[int] = []
     low: list[int] = []
+    traced: list[int] = []
     rebuilt: list[int] = []
     unsure: list[int] = []
+    positions = []
+    borders = []
+    for page in document:
+        textpage = page.get_textpage()
+        positions.append(lines_of(textpage))
+        borders.append(edges(positions[-1], page.get_height()))
+        textpage.close()
+        page.close()
+    margins = running(borders)
+    headings = Headings(document)
     for number, page in enumerate(document, 1):
+        margin = margins[number - 1]
         textpage = page.get_textpage()
         text = textpage.get_text_bounded().translate(_LIGATURES)
         body = layout.get(number, "")
@@ -126,16 +158,23 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         share = _image_share(page)
         broken = letters > 0 and _broken(text)
         scanned = letters < 20 or broken or (share > 0.5 and letters < 200)
-        if letters and not broken:
-            body, done, doubts = rebuild(body, textpage)
+        if letters >= 20 and not broken and share > 0.8 and _hidden_text(page):
+            traced.append(number)
+            pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
+            plain = as_form(positions[number - 1]) or strip_margin_lines(_HYPHEN.sub("", text), margin)
+            body = f"{pictures}\n\n<!-- text recognized by the scanner -->\n\n{plain}".strip()
+        elif letters and not broken:
+            body = headings.fix(number, strip_margins(body, margin))
+            body, done, doubts = rebuild(body, positions[number - 1])
             if done:
                 rebuilt.append(number)
             if doubts:
                 unsure.append(number)
-            covered = _coverage(text, body)
+            want = words(_HYPHEN.sub("", text)) - margin
+            covered = _coverage(want, body)
             if failed or covered < 0.5:
                 pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
-                body = f"{pictures}\n\n{text}".strip()
+                body = f"{pictures}\n\n{strip_margin_lines(_HYPHEN.sub('', text), margin)}".strip()
                 if not failed:
                     low.append(number)
             elif covered < 0.8 and letters > 100:
@@ -148,9 +187,9 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
                 if not blank and (share > 0.05 or broken):
                     unread.append(number)
             elif not blank:
-                read, confidence = ocr.recognize(image, options, 300)
-                if read and (broken or _coverage(read, text) < 0.8):
-                    ocr.note(result, f"page {number}", confidence)
+                read, confidence, gaps = ocr.recognize(image, options, 300)
+                if read and (broken or _coverage(words(read), text) < 0.8):
+                    ocr.note(result, f"page {number}", confidence, gaps)
                     body = f"{'' if broken else body}\n\n<!-- ocr: confidence {confidence}% -->\n\n{read}".strip()
                 elif not read and letters < 20:
                     empty.append(number)
@@ -161,6 +200,8 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         result.warn("text_not_extracted", f"{_pages(unread)}: scanned, and text recognition is off")
     if empty:
         result.warn("no_text_found", f"{_pages(empty)}: only graphics, no readable text")
+    if traced:
+        result.warn("scanner_text", f"{_pages(traced)}: text recognized by the scanner, it can contain mistakes")
     if low:
         result.warn("text_coverage_low", f"{_pages(low)}: some text may be missing or out of order")
     if rebuilt:
