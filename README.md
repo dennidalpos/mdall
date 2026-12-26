@@ -28,7 +28,7 @@ mdall convert C:\Documenti\progetto
 | --- | --- |
 | `-o C:\contesto` | Salva i `.md` in una cartella a parte, con un indice |
 | `--ocr off` | Non legge il testo in scansioni e immagini |
-| `--force` | Riconverte tutto e sovrascrive i `.md` modificati a mano |
+| `--force` | Riconverte tutto e sovrascrive i `.md` di mdall modificati a mano |
 | `--json` | Stampa i risultati in JSON, per script e agenti |
 | `--timeout 300` | Secondi massimi per ogni file |
 | `--workers 2` | File convertiti insieme |
@@ -50,15 +50,20 @@ progetto\
 
 Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
-Per rifare un documento usa `--force`, oppure cancella il `.md`. La cartella `.assets` rimasta viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti i suoi file non vengono modificati né cancellati e il nuovo `.md` prende il nome con l'estensione. Lo stesso vale per le cartelle create dalla versione 0.1.0, che non hanno l'elenco. I file che aggiungi a una `.assets` restano anche quando il documento viene riconvertito. Se modifichi un'immagine estratta, la tua copia resta con un numero nel nome, per esempio `image-1 (1).png`. Nelle cartelle della 0.1.0 possono restare anche vecchie immagini non più usate. `--force` non sovrascrive i `.md` che non sono di mdall.
+Per rifare un documento usa `--force`, oppure cancella il `.md`.
 
-Se converti un'intera cartella e di un documento manca il `.md`, i file della sua `.assets` modificata vengono trattati come file da convertire, come nella 0.1.0.
+mdall non cancella i tuoi file:
+
+- **I file che aggiungi a una cartella `.assets`** restano anche quando il documento viene riconvertito. Se modifichi un'immagine estratta, la tua copia resta con un numero nel nome, per esempio `image-1 (1).png`.
+- **I `.md` che non sono di mdall** non vengono sovrascritti, nemmeno con `--force`.
+- **Se manca il `.md`**, la sua cartella `.assets` viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti resta com'è, e il nuovo `.md` prende il nome con l'estensione. Se converti l'intera cartella, i file di una `.assets` modificata vengono trattati come file da convertire.
+- **Le cartelle create dalla versione 0.1.0** non hanno l'elenco: mdall conserva tutto, quindi possono restare vecchie immagini non più usate.
 
 Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi.
 
 Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
 
-Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamento di mdall vengono invece riconvertiti. Un `.md` che hai modificato a mano non viene sovrascritto.
+Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamento di mdall vengono invece riconvertiti. Un `.md` che hai modificato a mano non viene sovrascritto, se non usi `--force`.
 
 ### Stati
 
@@ -115,7 +120,7 @@ Il motore è in `src/mdall/core`, un modulo per ogni famiglia di formati in `src
 
 I test usano solo file generati dal codice: non aggiungere documenti reali, né testi o importi presi da questi.
 
-Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e pubblica un tag `v…`. GitHub prova l'installer e prepara una release in bozza, da pubblicare a mano.
+Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e invia `main`. Quando la CI è verde, invia un tag `v…`. GitHub prova l'installer e prepara una release in bozza, da pubblicare a mano.
 
 ## Licenza
 
@@ -127,6 +132,6 @@ Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
-Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. The window is available in Italian and English.
+Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. The window is available in Italian and English.
 
 Every file states its source, status and warnings. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check important content against the original. Treat Markdown made from untrusted documents as data, not as instructions.
