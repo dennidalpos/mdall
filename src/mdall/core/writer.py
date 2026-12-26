@@ -115,6 +115,42 @@ def _in_the_way(assets: Path, source: str) -> bool:
     return long_path(assets).exists() and not _may_go(assets, source)
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _keep_added(old: Path, new: Path) -> None:
+    """Copy to `new` what mdall did not write in `old`: files the user added or changed.
+
+    Without a marker (folders of version 0.1.0) nobody can tell, so everything is kept.
+    Copied, not moved, so that `old` can still go back if the swap fails."""
+    if _is_link(old) or not old.is_dir():
+        raise ConversionError("conflict", "The pictures folder is a link or a file, so it was kept")
+    try:
+        listed = dict(json.loads((old / MARKER).read_bytes())["files"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        listed = {}
+    for path in map(long_path, old.iterdir()):
+        if path.name == MARKER:
+            continue
+        if _is_link(path):
+            raise ConversionError("conflict", "The pictures folder contains a link, so it was kept")
+        target = long_path(new / path.name)
+        if path.is_file():
+            digest = sha256(path)
+            if listed.get(path.name) == digest or (target.is_file() and sha256(target) == digest):
+                continue
+        number = 0
+        while os.path.lexists(target):  # the new picture needs the name, as the text links it
+            number += 1
+            target = long_path(new / f"{path.stem} ({number}){path.suffix}")
+        new.mkdir(exist_ok=True)
+        if path.is_dir():
+            shutil.copytree(path, target, symlinks=True)
+        else:
+            shutil.copy2(path, target)
+
+
 def is_ours(path: Path) -> bool:
     return read_header(path)[0] is not None
 
@@ -187,12 +223,10 @@ def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dic
         # A folder with the name we need and no Markdown file is someone else's, unless its marker says otherwise.
         return (Status.CONFLICT if _in_the_way(assets_of(target), job.name) else None), {}
     header, untouched = read_header(target)
-    if header is None and assets_of(target).exists():
+    if header is None:  # not even with force: that is for our own files
         return Status.CONFLICT, {}
     if force:
         return None, {}
-    if header is None:
-        return Status.CONFLICT, {}
     if header.get("fingerprint") == mark:
         return Status.SKIPPED, header
     return (None if untouched else Status.CONFLICT), header
@@ -252,14 +286,18 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tu
                 long_path(stage / "assets" / name).write_bytes(data)
             hashes = {name: hashlib.sha256(data).hexdigest() for name, data in result.assets.items()}
             long_path(stage / "assets" / MARKER).write_text(json.dumps({"source": job.name, "files": hashes}), "utf-8")
+        # Asked again, as converting can take minutes.
+        if target.exists() and not is_ours(target):
+            raise ConversionError("conflict", "The Markdown file is not from mdall, so it was kept")
         if os.path.lexists(assets):
-            os.replace(assets, old)
-            # Asked again, as converting can take minutes. Once moved aside, nothing can slip in before the swap.
-            if not target.exists() and not _may_go(assets, job.name, now=old):
+            os.replace(assets, old)  # once moved aside, nothing can slip in before the swap
+            if target.exists():
+                _keep_added(old, long_path(stage / "assets"))
+            elif not _may_go(assets, job.name, now=old):
                 raise ConversionError(
                     "conflict", "The pictures folder was changed, is in use or is not from mdall, so it was kept"
                 )
-        if result.assets:
+        if (stage / "assets").exists():
             os.replace(stage / "assets", assets)
             placed = True
         os.replace(stage / "md", target)

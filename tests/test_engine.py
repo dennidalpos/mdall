@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import threading
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -261,6 +262,111 @@ def test_folder_changed_while_converting_is_a_conflict(tmp_path):
     (job,) = plan([tmp_path / "in" / "doc.txt"], None)
     (assets / "mia.txt").write_text("mia", "utf-8")
     assert convert_job(job, Options(), "0", "0").status == "conflict"
+
+
+def changed(source, picture, force, out=None):
+    """Convert again with another picture, or with none, as the engine does."""
+    source.write_text("altro testo", "utf-8")
+    (job,) = plan([source], out)
+    mark = uuid.uuid4().hex  # as if the document had changed
+    state, _ = writer.check_existing(job, mark, force)
+    assert state is None, state
+    writer.write(job, Result("nuovo", "test", assets={"a.png": picture} if picture else {}), "txt", "1", mark)
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "0.1.0"])
+@pytest.mark.parametrize("picture", [b"new", None])
+@pytest.mark.parametrize("apart", [False, True])
+def test_files_added_to_the_pictures_folder_stay(tmp_path, picture, marked, force, apart):
+    source, out = tmp_path / "doc.txt", tmp_path / "out" if apart else None
+    source.write_text("testo", "utf-8")
+    (job,) = plan([source], out)
+    writer.write(job, Result("x", "test", assets={"a.png": b"picture", "b.png": b"other"}), "txt", "0", "0")
+    assets = writer.assets_of(job.target)
+    (assets / "mia.txt").write_text("mia", "utf-8")
+    (assets / "mie" / "sotto").mkdir(parents=True)
+    (assets / "mie" / "sotto" / "nota.txt").write_text("nota", "utf-8")
+    if not marked:
+        (assets / "_mdall.json").unlink()
+    for _ in range(3):  # the copies do not pile up
+        changed(source, picture, force, out)
+        now = {name: data for name, data in tree(assets).items() if data is not None and name != "_mdall.json"}
+        want = {"mia.txt": b"mia", "mie/sotto/nota.txt": b"nota"}
+        if picture:
+            want["a.png"] = b"new"
+        if not marked:
+            want |= {"a (1).png" if picture else "a.png": b"picture", "b.png": b"other"}
+        assert now == want
+    assert not list(assets.parent.glob(".mdall-*"))
+
+
+def test_changed_picture_stays_with_another_name(tmp_path):
+    source = tmp_path / "doc.txt"
+    source.write_text("testo", "utf-8")
+    made(source)
+    (tmp_path / "doc.assets" / "a.png").write_bytes(b"mine")
+    changed(source, b"picture", False)
+    changed(source, b"new", False)
+    assert (tmp_path / "doc.assets" / "a.png").read_bytes() == b"new"
+    assert (tmp_path / "doc.assets" / "a (1).png").read_bytes() == b"mine"
+    assert len(tree(tmp_path / "doc.assets")) == 3
+
+
+def test_failed_copy_puts_the_pictures_folder_back(tmp_path, monkeypatch):
+    source = tmp_path / "doc.txt"
+    source.write_text("testo", "utf-8")
+    made(source)
+    (tmp_path / "doc.assets" / "mia.txt").write_text("mia", "utf-8")
+    before = tree(tmp_path)
+
+    def full(*_, **__):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(writer.shutil, "copy2", full)
+    with pytest.raises(OSError, match="disk full"):
+        made(source, b"new")
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_foreign_markdown_is_never_overwritten(tmp_path, force):
+    (tmp_path / "a.txt").write_text("uno", "utf-8")
+    for name in ("a.md", "a.txt.md"):
+        (tmp_path / name).write_text("di altri", "utf-8")
+    before = tree(tmp_path)
+    assert only(convert(tmp_path / "a.txt", force=force)).status == "conflict"
+    assert tree(tmp_path) == before
+
+
+def test_foreign_markdown_that_appears_while_converting_is_kept(tmp_path):
+    (tmp_path / "a.txt").write_text("uno", "utf-8")
+    (job,) = plan([tmp_path / "a.txt"], None)
+    (tmp_path / "a.md").write_text("di altri", "utf-8")
+    assert convert_job(job, Options(force=True), "0", "0").status == "conflict"
+    assert (tmp_path / "a.md").read_text("utf-8") == "di altri"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
+@pytest.mark.parametrize("inside", [False, True])
+def test_linked_pictures_folder_is_not_replaced(tmp_path, inside):
+    import _winapi
+
+    source, elsewhere, assets = tmp_path / "doc.txt", tmp_path / "elsewhere", tmp_path / "doc.assets"
+    source.write_text("testo", "utf-8")
+    made(source)
+    if inside:
+        elsewhere.mkdir()
+        (elsewhere / "mia.txt").write_text("mia", "utf-8")
+    else:
+        assets.rename(elsewhere)
+    link = assets / "link" if inside else assets
+    _winapi.CreateJunction(str(elsewhere), str(link))
+    before = tree(elsewhere)
+    with pytest.raises(ConversionError):
+        made(source, b"new")
+    assert link.is_junction() and tree(elsewhere) == before
+    assert not list(tmp_path.glob(".mdall-*"))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")

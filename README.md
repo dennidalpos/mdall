@@ -50,7 +50,9 @@ progetto\
 
 Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
-Per rifare un documento usa `--force`, oppure cancella il `.md`. La cartella `.assets` rimasta viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti i suoi file non vengono modificati né cancellati e il nuovo `.md` prende il nome con l'estensione. Lo stesso vale per le cartelle create dalla versione 0.1.0, che non hanno l'elenco. Se converti un'intera cartella, i file di una `.assets` modificata vengono trattati come file da convertire, come nella 0.1.0.
+Per rifare un documento usa `--force`, oppure cancella il `.md`. La cartella `.assets` rimasta viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti i suoi file non vengono modificati né cancellati e il nuovo `.md` prende il nome con l'estensione. Lo stesso vale per le cartelle create dalla versione 0.1.0, che non hanno l'elenco. I file che aggiungi a una `.assets` restano anche quando il documento viene riconvertito. Se modifichi un'immagine estratta, la tua copia resta con un numero nel nome, per esempio `image-1 (1).png`. Nelle cartelle della 0.1.0 possono restare anche vecchie immagini non più usate. `--force` non sovrascrive i `.md` che non sono di mdall.
+
+Se converti un'intera cartella e di un documento manca il `.md`, i file della sua `.assets` modificata vengono trattati come file da convertire, come nella 0.1.0.
 
 Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi.
 
