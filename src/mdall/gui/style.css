@@ -1,0 +1,25 @@
+body { font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif; background: #f4f5f2; }
+.body--dark { background: #161917; }
+.body--dark { color-scheme: dark; }
+/* The light theme colours are too dark to read as text on a dark background. */
+.body--dark .text-primary, .body--dark .text-positive { color: #74d1a8 !important; }
+.body--dark .text-secondary { color: #9dbbe8 !important; }
+.body--dark .text-warning { color: #f0b454 !important; }
+.body--dark .text-negative { color: #ff9a8d !important; }
+.body--dark .text-grey { color: #b9c1bb !important; }
+.body--dark .bg-primary, .body--dark .bg-negative { color: #fff !important; }
+.nicegui-content { padding: 0; }
+.shell { display: grid; grid-template-columns: 360px minmax(0, 1fr); height: 100vh; width: 100%; }
+.side { background: #fff; border-right: 1px solid #dde0da; padding: 22px; gap: 14px; overflow-y: auto; height: 100vh; flex-wrap: nowrap; }
+.body--dark .side { background: #1e2220; border-color: #333a36; }
+.main { padding: 22px 26px; gap: 12px; height: 100vh; min-width: 0; flex-wrap: nowrap; }
+.brand { font-size: 26px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
+.quiet { color: #5a635d; font-size: 13px; line-height: 1.4; }
+.body--dark .quiet { color: #a3ada6; }
+.drop { border: 1.5px dashed #9aa79f; border-radius: 8px; padding: 20px 14px; width: 100%; align-items: center; text-align: center; gap: 6px; }
+.path { overflow-wrap: anywhere; font-size: 13px; }
+.results .q-table tbody tr { cursor: pointer; }
+.results th { font-weight: 600; }
+.results td { white-space: normal; vertical-align: top; }
+.md-source { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 820px) { .shell { grid-template-columns: 1fr; height: auto; } .side, .main { height: auto; } }

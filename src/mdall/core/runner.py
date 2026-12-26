@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import multiprocessing
 import os
-import queue
 import subprocess
 import sys
 import tempfile
 import threading
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
@@ -64,6 +64,45 @@ def plan(inputs: Iterable[Path], out: Path) -> list[Job]:
     return jobs
 
 
+class _Board:
+    """The jobs to do. Loading the document parser takes seconds and mostly reads files, so when
+    several workers do it together each one takes three times as long. One loads it at a time,
+    and the others take other kinds of files in the meantime."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._jobs: deque[Job] = deque()
+        self._open = 0
+        self._loading = False
+
+    def put(self, job: Job) -> None:
+        with self._changed:
+            self._jobs.append(job)
+            self._open += 1
+            self._changed.notify()
+
+    def take(self, warm: bool) -> tuple[Job, bool] | None:
+        """Wait for a job. Returns (job, whether the parser must be loaded), or None at the end."""
+        with self._changed:
+            while self._open:
+                for i, job in enumerate(self._jobs):
+                    loads = not warm and formats.EXTENSIONS.get(formats.extension_of(job.rel)) in ("document", "legacy")
+                    if loads and self._loading:
+                        continue
+                    del self._jobs[i]
+                    self._loading = self._loading or loads
+                    return job, loads
+                self._changed.wait(0.5)
+            return None
+
+    def finish(self, loaded: bool) -> None:
+        with self._changed:
+            self._open -= 1
+            if loaded:
+                self._loading = False
+            self._changed.notify_all()
+
+
 class _Worker:
     def __init__(self) -> None:
         context = multiprocessing.get_context("spawn")
@@ -72,6 +111,7 @@ class _Worker:
         self.process.start()
         child.close()
         self.jobs = 0
+        self.warm = False
 
     def kill(self) -> None:
         if self.process.is_alive():
@@ -112,7 +152,7 @@ class Runner:
         out = Path(out).resolve()
         jobs = plan(inputs, out)
         out.mkdir(parents=True, exist_ok=True)
-        todo: queue.Queue[Job] = queue.Queue()
+        todo = _Board()
         outcomes: dict[str, Outcome] = {}
         for job in jobs:
             emit("queued", job, None)
@@ -123,13 +163,8 @@ class Runner:
             def loop() -> None:
                 worker: _Worker | None = None
                 try:
-                    while True:
-                        try:
-                            job = todo.get(timeout=0.1)
-                        except queue.Empty:
-                            if todo.unfinished_tasks == 0:
-                                break
-                            continue  # another thread may still add files from an archive
+                    while taken := todo.take(worker is not None and worker.warm):
+                        job, loads = taken
                         try:
                             if self._cancel.is_set():
                                 outcome = Outcome(job.label, Status.CANCELLED)
@@ -139,7 +174,9 @@ class Runner:
                             outcomes[job.rel] = outcome
                             emit("finished", job, outcome)
                         finally:
-                            todo.task_done()
+                            if worker and loads:
+                                worker.warm = True
+                            todo.finish(loads)
                 except BaseException as e:
                     errors.append(e)
                     self._cancel.set()
@@ -166,7 +203,7 @@ class Runner:
         return ordered
 
     def _one(
-        self, job: Job, out: Path, tmp: Path, todo: queue.Queue[Job], emit: Event, worker: _Worker | None
+        self, job: Job, out: Path, tmp: Path, todo: _Board, emit: Event, worker: _Worker | None
     ) -> tuple[Outcome, _Worker | None]:
         job = replace(job, source=long_path(job.source))
         try:

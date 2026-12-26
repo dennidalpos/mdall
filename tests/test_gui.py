@@ -1,0 +1,91 @@
+"""The window's logic, texts and server guard. The widgets are tried by hand."""
+
+import asyncio
+import time
+
+import pytest
+
+from mdall.core.models import LOSS
+from mdall.gui import session as module
+from mdall.gui.guard import LocalOnly
+from mdall.gui.i18n import TEXTS
+from mdall.gui.session import Session
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "settings_file", lambda: tmp_path / "settings.json")
+    s = Session()
+    s.output = tmp_path / "out"
+    return s
+
+
+def finish(s: Session) -> None:
+    limit = time.time() + 60
+    while s.running and time.time() < limit:
+        time.sleep(0.05)
+    s.refresh()
+    assert not s.running
+
+
+def test_texts_match():
+    assert TEXTS["it"].keys() == TEXTS["en"].keys()
+    assert LOSS.keys() <= TEXTS["it"].keys()
+
+
+def test_convert_and_report(session, tmp_path):
+    (tmp_path / "a.txt").write_text("ciao", "utf-8")
+    (tmp_path / "b.exe").write_bytes(b"\x00\x01")
+    session.add([str(tmp_path / "a.txt"), str(tmp_path / "b.exe"), str(tmp_path / "a.txt"), str(tmp_path / "no")])
+    assert len(session.sources) == 2
+    session.start()
+    finish(session)
+    assert session.count == {"ok": 1, "unsupported": 1}
+    assert session.rows["b.exe"]["codes"] == ["unsupported_format"]
+    assert session.finished == 2
+
+
+def test_missing_source_and_empty_folder(session, tmp_path):
+    (tmp_path / "a.txt").write_text("x", "utf-8")
+    session.add([str(tmp_path / "a.txt")])
+    (tmp_path / "a.txt").unlink()
+    session.start()
+    assert session.error[0] == "missing"
+    session.sources = [tmp_path / "vuota"]
+    session.sources[0].mkdir()
+    session.start()
+    finish(session)
+    assert session.error[0] == "nothing"
+
+
+def test_settings_survive(session, tmp_path):
+    session.language, session.ocr = "en", False
+    session.save()
+    again = Session()
+    assert (again.language, again.ocr, again.output) == ("en", False, tmp_path / "out")
+
+
+@pytest.mark.parametrize(
+    ("headers", "allowed"),
+    [
+        ({"host": "127.0.0.1:8000"}, True),
+        ({"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:8000"}, True),
+        ({"host": "evil.example:8000"}, False),
+        ({"host": "127.0.0.1:8000", "origin": "https://evil.example"}, False),
+        ({"host": "127.0.0.1:8000", "origin": "null"}, False),
+        ({}, False),
+    ],
+)
+def test_guard(headers, allowed):
+    reached, sent = [], []
+
+    async def inner(scope, receive, send):
+        reached.append(scope)
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "headers": [(k.encode(), v.encode()) for k, v in headers.items()]}
+    asyncio.run(LocalOnly(inner)(scope, None, send))
+    assert bool(reached) is allowed
+    assert allowed or sent[0]["status"] == 403
