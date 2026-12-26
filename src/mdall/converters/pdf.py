@@ -20,7 +20,7 @@ from ..core.resources import NO_WINDOW, java
 from ..core.textio import squeeze
 from . import ocr
 from .pdf_clean import Headings, edges, running, strip_margin_lines, strip_margins, unbox_images, words
-from .pdf_tables import as_form, lines_of, rebuild
+from .pdf_tables import as_form, lines_of, loose_form, rebuild
 
 _PAGE = "<!-- mdall-page-7f3a: %page-number% -->"
 _PAGE_RE = re.compile(r"<!-- mdall-page-7f3a: (\d+) -->")
@@ -166,13 +166,17 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         elif letters and not broken:
             body = headings.fix(number, strip_margins(body, margin))
             body, done, doubts = rebuild(body, positions[number - 1])
-            if done:
+            form = loose_form(body, positions[number - 1], text) if doubts else ""
+            if done and not form:
                 rebuilt.append(number)
-            if doubts:
+            if doubts:  # also for a form: its rows are safe, but an empty cell no longer shows
                 unsure.append(number)
             want = words(_HYPHEN.sub("", text)) - margin
             covered = _coverage(want, body)
-            if failed or covered < 0.5:
+            if form:
+                pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
+                body = f"{pictures}\n\n{strip_margin_lines(form, margin)}".strip()
+            elif failed or covered < 0.5:
                 pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
                 body = f"{pictures}\n\n{strip_margin_lines(_HYPHEN.sub('', text), margin)}".strip()
                 if not failed:

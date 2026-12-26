@@ -11,7 +11,7 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
 from mdall.converters.pdf_clean import unbox_images
-from mdall.converters.pdf_tables import Cell, Line, lines_of, rebuild
+from mdall.converters.pdf_tables import Cell, Line, lines_of, loose_form, rebuild
 
 ROWS = [["Voce", "Q1", "Q2"], ["Ricavi netti", "10", "20"], ["Costi fissi", "5", "7"], ["Margine", "5", "13"]]
 
@@ -231,3 +231,88 @@ def test_wrapped_cells_are_not_split():
     ]
     row = "|Stato del documento corrente|Lo stato attuale del documento, che cambia nel tempo|"
     assert row in rebuild(f"|Campo|Descrizione|\n|---|---|\n{row}", lines)[0]
+
+
+COLUMNS = (30, 190, 270, 340, 410, 490)
+HEADS = [
+    "Scaffale /\ngenere di merce",
+    "Data",
+    "Pezzi\ncontati\nper turno",
+    "Valore\nimballi",
+    "Nastro e\ncartone\n(scatole)",
+    "SOMMA",
+]
+FORM = [
+    ["Contato da:", "ROSSI ADA", "", "Turno:", "SERA", ""],
+    ["CORSIA PROVA", "03/03/2031", "120,00", "7,10", "", "65,10"],
+    ["CORSIA ESEMPIO", "11/03/2031", "", "3,20", "41,30", "44,50"],
+    ["CORSIA PROVA", "18/03/2031", "80,00", "", "", "38,60"],
+    ["", "", "", "", "", "-"],
+    ["Somma", "", "200,00", "10,30", "41,30", "148,20"],
+    ["Scorta iniziale", "", "", "", "", "-"],
+    ["Resto in magazzino", "", "", "", "", "148,20"],
+]
+
+
+def draw_form(c, top):
+    """The headers are centered in height, as Excel does, so their lines do not match."""
+    for x, head in zip(COLUMNS, HEADS, strict=True):
+        parts = head.split("\n")
+        for i, part in enumerate(parts):
+            c.drawString(x, top - 30 + (len(parts) - 1) * 5 - i * 10, part)
+    for y, row in zip((0, *range(55, 160, 15)), FORM, strict=True):
+        for x, text in zip(COLUMNS, row, strict=True):
+            c.drawString(x, top - y, text)
+
+
+def printed_form(path):
+    """Three pages of a spreadsheet printed without borders, with a picture and a running header and footer."""
+    c = canvas.Canvas(str(path), pagesize=A4)
+    for number in range(1, 4):
+        c.setFont("Helvetica", 9)
+        c.drawString(30, 810, "Azienda Inventata")
+        c.drawString(30, 30, f"Modulo {number} di 3")
+        c.drawImage(ImageReader(Image.new("RGB", (60, 40), "green")), 480, 740, 60, 40)
+        draw_form(c, 700)
+        c.drawString(30, 500, f"Firma numero {number}")
+        c.showPage()
+    c.save()
+
+
+def test_printed_spreadsheet_form_keeps_each_amount_with_its_label(tmp_path):
+    printed_form(tmp_path / "f.pdf")
+    done = convert(tmp_path)
+    text = done.text("f.pdf")
+    for row in FORM:
+        assert text.count("\n" + "   ".join(filter(None, row)) + "\n") == 3
+    assert text.count("](f.assets/") == 3 and "Firma numero 2" in text
+    assert "|" not in text.split("<!-- page: 1 -->")[1]
+    assert "Azienda Inventata" not in text and "Modulo 2" not in text
+    # An empty cell no longer shows, so the column of an amount is not certain.
+    assert done.codes("f.pdf") == {"table_uncertain"}
+
+
+PAGE_TEXT = "\n".join(" ".join(row) for row in ROWS)
+
+
+def test_form_is_not_used_when_a_character_has_no_position(page):
+    assert "Costi fissi   5   7" in loose_form("testo", page, PAGE_TEXT)
+    assert loose_form("testo", page, f"{PAGE_TEXT} 9") == ""
+
+
+def test_table_found_by_the_engine_does_not_become_rows_of_text(page):
+    found = "|Voce|Q1|Q2|\n|---|---|---|\n|Ricavi netti<br><br>Costi fissi|10<br><br>5|20<br><br>7|\n|Margine|5|13|"
+    assert loose_form(found, page, PAGE_TEXT) == ""
+
+
+def test_uncertain_table_in_a_page_of_prose_does_not_become_rows_of_text(tmp_path):
+    c = canvas.Canvas(str(tmp_path / "p.pdf"), pagesize=A4)
+    prose = "Una riga di prosa che occupa quasi tutta la larghezza della pagina di prova"
+    for r in range(12):
+        c.drawString(50, 780 - r * 14, f"{prose} {r}.")
+    c.setFont("Helvetica", 9)
+    draw_form(c, 560)
+    c.save()
+    done = convert(tmp_path)
+    assert "table_uncertain" in done.codes("p.pdf")
+    assert "CORSIA ESEMPIO   11/03/2031" not in done.text("p.pdf")

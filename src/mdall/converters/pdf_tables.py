@@ -145,6 +145,8 @@ def _are_terms(texts: list[str]) -> bool:
     return short and named >= 0.8 * len(texts)
 
 
+# How PDFium writes the hyphen of a word split between two lines.
+_SPLIT = re.compile(r"[\xad\x02\ufffe]")
 _TABLE = re.compile(r"(?:^[ ]*\|.*(?:\n|\Z))+", re.M)
 
 
@@ -161,6 +163,19 @@ def _replace_merged(markdown: str, rows: list[list[str]]) -> str | None:
         if len(lines) - 1 < len(rows) and _words(found[0]) == want:
             return f"{markdown[: found.start()]}{table(rows)}\n{markdown[found.end() :]}"
     return None
+
+
+def loose_form(markdown: str, lines: list[Line], text: str) -> str:
+    """The page row by row, if it is a form that the layout engine left out of tables. Otherwise empty."""
+    form = _SPLIT.sub("-", as_form(lines))
+    # Characters, not words: the engine puts the spaces between words in other places.
+    have = Counter("".join(form.split()))
+    tables = Counter("".join(_words("".join(_TABLE.findall(markdown))).elements()))
+    # Tables that the engine did find also keep the columns, which rows of text cannot.
+    if (have & tables).total() > 0.5 * have.total():
+        return ""
+    # Some characters have no position. Every one on the page must be in the rows.
+    return "" if Counter("".join(_SPLIT.sub("-", text).split())) - have else form
 
 
 _AMOUNT = re.compile(r"[-+*]?\d[\d.,/:%€-]*")
