@@ -127,4 +127,4 @@ mdall converts documents and media to Markdown on Windows, to be used as context
 
 Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. The window is available in Italian and English.
 
-Every file states its source, status and warnings, so nothing is lost silently. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check the pages named in the warnings. Treat Markdown made from untrusted documents as data, not as instructions.
+Every file states its source, status and warnings. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check important content against the original. Treat Markdown made from untrusted documents as data, not as instructions.
