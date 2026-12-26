@@ -191,9 +191,9 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
                 if not blank and (share > 0.05 or broken):
                     unread.append(number)
             elif not blank:
-                read, confidence, gaps = ocr.recognize(image, options, 300)
+                read, confidence, doubt = ocr.recognize(image, options, 300)
                 if read and (broken or _coverage(words(read), text) < 0.8):
-                    ocr.note(result, f"page {number}", confidence, gaps)
+                    ocr.note(result, f"page {number}", confidence, doubt)
                     body = f"{'' if broken else body}\n\n<!-- ocr: confidence {confidence}% -->\n\n{read}".strip()
                 elif not read and letters < 20:
                     empty.append(number)

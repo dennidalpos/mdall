@@ -3,7 +3,7 @@
 import docx
 import pytest
 from conftest import convert
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from samples import scan_image
 
 from mdall.converters import ocr
@@ -66,3 +66,38 @@ def test_layout_spaces_are_dropped(tmp_path, bold):
     text = convert(tmp_path / "in").text("a.docx")
     word = "**parola**" if bold else "parola"
     assert f"\nTitolo centrato con {word} nella frase" in text.replace("\n ", "\n")
+
+
+def page(spoiled: int) -> Image.Image:
+    """Clean lines, a drawing, and some lines printed over one another."""
+    image = Image.new("L", (1650, 2300), 255)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype("arial.ttf", 33)
+    for row in range(8):
+        draw.text((150, 150 + row * 70), "Il magazzino consegna la merce ordinata entro cinque giorni", font=font, fill=0)
+    for row in range(spoiled):
+        y = 800 + row * 90
+        draw.text((150, y), "La fattura riepiloga quantita prezzi e sconti del mese", font=font, fill=0)
+        draw.text((159, y + 7), "Ogni reso richiede il modulo firmato dal responsabile", font=font, fill=0)
+    draw.ellipse((900, 1500, 1300, 1900), outline=0, width=12)
+    draw.rectangle((150, 1500, 700, 1900), fill=90)
+    for row in range(5):
+        draw.line((100, 2000 + row * 30, 1550, 2000 + row * 30), fill=0, width=3)
+    return image
+
+
+def test_a_badly_read_part_is_reported_and_the_text_kept(tmp_path):
+    (tmp_path / "in").mkdir()
+    page(0).save(tmp_path / "in" / "clean.png")
+    page(1).save(tmp_path / "in" / "odd line.png")
+    page(4).save(tmp_path / "in" / "patchy.png")
+    run = convert(tmp_path / "in")
+    assert {name: o.status.value for name, o in run.outcomes.items()} == {
+        "clean.png": "ok",
+        "odd line.png": "ok",
+        "patchy.png": "partial",
+    }
+    text, confidence, doubt = ocr.recognize(page(4), Options())
+    assert confidence >= ocr.LOW and doubt
+    assert text == ocr._read(page(4), Options().languages, 200)[0] and ocr.GAP not in text
+    assert "ocr_low_confidence" in run.codes("patchy.png")

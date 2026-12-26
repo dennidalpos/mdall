@@ -16,6 +16,9 @@ CLEAR = 60  # in a poor image, words below this are more often wrong than right
 USELESS = 35  # below this it is noise from a picture without text
 ENLARGED = 6000  # pixels: larger images are not enlarged
 GAP = "[?]"  # stands for words that could not be read
+# A good mean can hide an area read badly. The two limits forgive odd words, logos and stamps.
+BAD_SHARE = 0.15  # of the characters, in lines below CLEAR
+BAD_CHARS = 40  # about a line of text
 
 
 @functools.lru_cache(maxsize=2)
@@ -31,6 +34,23 @@ def _read(image: Image.Image, languages: str, dpi: int) -> tuple[str, int]:
     engine.SetSourceResolution(dpi)
     text = engine.GetUTF8Text().strip()
     return text, engine.MeanTextConf() if text else 0
+
+
+def _patchy(languages: str) -> bool:
+    """Whether much of the text just read by `_read` is in lines that are probably wrong."""
+    import tesserocr
+
+    line = tesserocr.RIL.TEXTLINE
+    total = bad = 0
+    for item in tesserocr.iterate_level(_engine(languages).GetIterator(), line):
+        try:
+            size = len("".join(item.GetUTF8Text(line).split()))
+        except RuntimeError:  # a picture, not text
+            continue
+        total += size
+        if item.Confidence(line) < CLEAR:
+            bad += size
+    return bad >= BAD_CHARS and bad > total * BAD_SHARE
 
 
 def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
@@ -66,8 +86,8 @@ def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
     return "\n".join(kept), gaps
 
 
-def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, int, bool]:
-    """Return (text, confidence 0-100, whether unreadable words were left out)."""
+def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, int, str]:
+    """Return (text, confidence 0-100, what is wrong with a part of the text, or "")."""
     if image.mode in ("RGBA", "LA", "P"):
         image = image.convert("RGBA")
         image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
@@ -77,7 +97,9 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     dpi = dpi if 70 <= dpi <= 1200 else 200
     text, confidence = _read(image, options.languages, dpi)
     if confidence >= LOW:
-        return text, confidence, False
+        # The text stays whole: with a good mean, even the doubtful lines are often right.
+        doubt = "parts of the image were read badly" if _patchy(options.languages) else ""
+        return text, confidence, doubt
     upright = image
     for angle in (90, 270, 180):
         turned = image.rotate(angle, expand=True)
@@ -93,14 +115,14 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
             if found > confidence:
                 confidence, best = found, larger
     if confidence < USELESS:
-        return "", confidence, False
+        return "", confidence, ""
     text, gaps = _clear(best, options.languages, dpi)
-    return text, confidence, gaps
+    return text, confidence, f"unreadable words were left out ({GAP})" if gaps else ""
 
 
-def note(result: Result, where: str, confidence: int, gaps: bool) -> None:
+def note(result: Result, where: str, confidence: int, doubt: str) -> None:
     result.warn("ocr_used", f"{where}: text read from an image, confidence {confidence}%")
-    if gaps:
-        result.warn("ocr_low_confidence", f"{where}: unreadable words were left out ({GAP}), check against the original")
+    if doubt:
+        result.warn("ocr_low_confidence", f"{where}: {doubt}, check against the original")
     elif confidence < LOW:
         result.warn("ocr_low_confidence", f"{where}: confidence {confidence}%, check against the original")

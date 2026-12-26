@@ -30,11 +30,11 @@ def convert(job: Job, options: Options, ext: str) -> Result:
                         break
                     where = f"page {number}" if frames > 1 else "image"
                     dpi = int(float((image.info.get("dpi") or (0,))[0]))
-                    text, confidence, gaps = ocr.recognize(ImageOps.exif_transpose(frame), options, dpi)
+                    text, confidence, doubt = ocr.recognize(ImageOps.exif_transpose(frame), options, dpi)
                     if frames > 1:
                         parts.append(f"<!-- page: {number} -->")
                     if text:
-                        ocr.note(result, where, confidence, gaps)
+                        ocr.note(result, where, confidence, doubt)
                         parts += [f"<!-- ocr: confidence {confidence}% -->", text]
                     else:
                         result.warn("no_text_found", f"{where}: no readable text, the picture is not described")
