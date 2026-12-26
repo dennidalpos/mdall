@@ -25,6 +25,8 @@ BAD_CHARS = 40  # about a line of text
 def _engine(languages: str):
     import tesserocr
 
+    # Its image library reports harmless details of the layout on stderr. Real failures raise.
+    tesserocr.set_leptonica_log_level(tesserocr.LeptLogLevel.NONE)
     return tesserocr.PyTessBaseAPI(path=tessdata(), lang=languages, psm=tesserocr.PSM.AUTO)
 
 

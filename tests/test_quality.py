@@ -1,5 +1,7 @@
 """Poor images and Word files laid out with spaces."""
 
+import random
+
 import docx
 import pytest
 from conftest import convert
@@ -101,3 +103,17 @@ def test_a_badly_read_part_is_reported_and_the_text_kept(tmp_path):
     assert confidence >= ocr.LOW and doubt
     assert text == ocr._read(page(4), Options().languages, 200)[0] and ocr.GAP not in text
     assert "ocr_low_confidence" in run.codes("patchy.png")
+
+
+def test_the_ocr_engine_does_not_write_in_the_terminal(capfd):
+    # Scattered numbers make its image library complain about boxes outside the page.
+    chance = random.Random(1)
+    image = Image.new("L", (500, 700), 255)
+    draw = ImageDraw.Draw(image)
+    for _ in range(60):
+        at = chance.randint(-20, 480), chance.randint(-10, 690)
+        number = str(chance.randint(10, 9999))
+        font = ImageFont.truetype("arial.ttf", chance.choice((14, 22, 40)))
+        draw.text(at, number, font=font, fill=chance.choice((0, 90)))
+    ocr.recognize(image, Options())
+    assert capfd.readouterr().err == ""
