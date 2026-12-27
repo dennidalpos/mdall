@@ -5,7 +5,6 @@ import io
 import json
 import os
 import sys
-import threading
 import uuid
 import zipfile
 from pathlib import Path
@@ -464,8 +463,12 @@ def test_timeout_and_cancel(tmp_path, monkeypatch):
     outcome = only(convert(source, timeout=0.2))
     assert outcome.error_code == "timeout"
     runner = Runner(Options(), workers=1)
-    threading.Timer(0.5, runner.cancel).start()
-    assert [o.status for o in runner.run([source])] == ["cancelled"]
+
+    def cancel_once_started(event, job, outcome):
+        if event == "started":
+            runner.cancel()
+
+    assert [o.status for o in runner.run([source], on_event=cancel_once_started)] == ["cancelled"]
 
 
 def test_archive_limits(tmp_path, monkeypatch):
