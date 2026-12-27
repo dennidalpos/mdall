@@ -50,11 +50,16 @@ progetto\
   offerta.pdf.md
 ```
 
-Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto, e nei file con due estensioni note: `report.txt.log` diventa sempre `report.txt.log.md`, perché `report.txt.md` può servire a `report.txt`. Se una versione fino alla 0.1.3 gli ha dato `report.txt.md`, quel file viene sostituito quando riconverti `report.txt.log` (in una cartella a parte, solo se nel frattempo `report.txt.log` non è cambiato). Fino ad allora `report.txt`, se ha bisogno di quel nome, risulta `conflict`. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
+Il `.md` ha lo stesso nome dell'originale. L'estensione resta in due casi:
+
+- **Il nome è già preso**, come per `offerta.pdf` e `offerta.docx`.
+- **Il file ha due estensioni note**: `report.txt.log` diventa sempre `report.txt.log.md`, perché `report.txt.md` può servire a `report.txt`.
+
+I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
 Per rifare un documento usa `--force`, oppure cancella il `.md`. Se hai cancellato la cartella `.assets`, o una delle immagini del documento, basta rilanciare la conversione: viene rifatto, a meno che tu abbia modificato il `.md`.
 
-mdall non cancella i tuoi file:
+mdall non cancella i tuoi file. Toglie solo i propri `.md` con un nome che non serve più, se non li hai modificati:
 
 - **I file che aggiungi a una cartella `.assets`** restano anche quando il documento viene riconvertito. Se modifichi un'immagine estratta, la tua copia resta con un numero nel nome, per esempio `image-1 (1).png`.
 - **Se un altro `.md` accanto usa le immagini** di una cartella `.assets`, per esempio una copia rinominata, quelle immagini restano com'erano anche dopo una riconversione. Le immagini nuove prendono un altro nome se serve, per esempio `image-1-1.png`, quindi la cartella può crescere. Le vecchie vengono tolte alla prima riconversione in cui nessun altro `.md` usa la cartella.
@@ -73,6 +78,13 @@ Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page:
 Un file danneggiato o una cartella che non si può leggere compare tra i risultati come `failed`, e gli altri vengono convertiti lo stesso.
 
 Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamento di mdall vengono invece riconvertiti. Un `.md` che hai modificato a mano non viene sovrascritto, se non usi `--force`.
+
+### Se aggiorni da una versione fino alla 0.1.3
+
+Alla prima conversione mdall rifà tutti i documenti e sistema i nomi vecchi:
+
+- **`report.txt.md` creato da `report.txt.log`** viene sostituito da `report.txt.log.md` quando riconverti `report.txt.log`. In una cartella a parte succede solo se nel frattempo `report.txt.log` non è cambiato. Finché il vecchio file resta, `report.txt` risulta `conflict` se ha bisogno di quel nome: converti `report.txt.log`, oppure cancella tu il vecchio file.
+- **I doppioni di file con lo stesso nome** convertiti insieme da cartelle diverse, per esempio `report.txt.md` oltre a `report.md`, vengono tolti. Restano se li hai modificati, se hai modificato `report.md` (che risulta `conflict`) o se hai spostato o rinominato la cartella: in questi casi scegli tu quale tenere.
 
 ### Stati
 
@@ -106,6 +118,7 @@ Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamen
 - **Le tabelle PDF complesse** possono perdere righe o colonne: l'avviso indica le pagine. Le più semplici senza bordi, e gli elenchi di importi con righe fuse, vengono ricostruiti dalle posizioni. I moduli Excel stampati in PDF, se la tabella non è chiara, vengono scritti riga per riga: ogni importo resta con la sua voce, ma può non essere chiaro a quale colonna appartiene. Se hai il file Excel, converti quello.
 - **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, i livelli dei titoli sono affidabili solo se il file ha i segnalibri, e una parola spezzata a fine riga può perdere il trattino.
 - **Gli allegati email** vengono elencati, non convertiti.
+- **Se cancelli un originale e tieni il suo `.md`**, può sostituirlo un file con lo stesso nome completo, oppure uno senza estensione nota: `makefile` prende il `makefile.md` nato da `makefile.txt`. Per conservarlo, rinominalo o spostalo. Se lo hai modificato, resta com'è.
 
 ## Sicurezza
 
@@ -141,6 +154,6 @@ Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
-Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. An `_index.md` you edited is kept as `_index (1).md`. If you have version 0.1.0, install 0.1.2 or later: 0.1.0 can delete files added to those folders. The window is available in Italian and English.
+Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. The extension stays in the name when two files would share it, and always for names like `report.txt.log`. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. An `_index.md` you edited is kept as `_index (1).md`. If you have version 0.1.0, install 0.1.2 or later: 0.1.0 can delete files added to those folders. The window is available in Italian and English.
 
 Every file states its source, status and warnings. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check important content against the original. Treat Markdown made from untrusted documents as data, not as instructions.
