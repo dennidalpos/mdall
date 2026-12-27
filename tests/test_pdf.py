@@ -162,30 +162,65 @@ def test_only_boxed_images_leave_their_table():
     assert unbox_images(real) == real
 
 
-def scanner(path, lines):
-    """A picture of the page under invisible text, as scanner apps make."""
+def scanner(path, *pages, transparent=False):
+    """A picture of each page under invisible text, as scanner apps make. Some make it transparent instead."""
     c = canvas.Canvas(str(path), pagesize=A4)
     picture = Image.new("RGB", (400, 560), "white")
     ImageDraw.Draw(picture).rectangle((40, 40, 360, 60), fill="black")
-    c.drawImage(ImageReader(picture), 0, 0, *A4)
-    c.setFillAlpha(0)
-    for y, size, cells in lines:
-        c.setFont("Helvetica", size)
-        for x, text in cells:
-            c.drawString(x, y, text)
+    for lines in pages:
+        c.drawImage(ImageReader(picture), 0, 0, *A4)
+        text = c.beginText()
+        if transparent:
+            c.setFillAlpha(0)
+        else:
+            text.setTextRenderMode(3)
+        for y, size, cells in lines:
+            text.setFont("Helvetica", size)
+            for x, value in cells:
+                text.setTextOrigin(x, y)
+                text.textOut(value)
+        c.drawText(text)
+        c.showPage()
     c.save()
 
 
 def test_scanner_text_keeps_the_rows_of_a_receipt(tmp_path):
     rows = [("Voce prima", "110,00"), ("Voce seconda", "25,50"), ("Voce terza", "4,00"), ("TOTALE", "139,50")]
     # Sizes change from line to line, as recognized text does: they are not headings.
-    scanner(tmp_path / "r.pdf", [(700 - i * 60, 10 + i * 4 % 9, [(60, a), (420, b)]) for i, (a, b) in enumerate(rows)])
+    lines = [(700 - i * 60, 10 + i * 4 % 9, [(60, a), (420, b)]) for i, (a, b) in enumerate(rows)]
+    scanner(tmp_path / "r.pdf", lines, transparent=True)
     done = convert(tmp_path)
     text = done.text("r.pdf")
     for label, amount in rows:
         assert f"\n{label}   {amount}\n" in text
     assert "\n#" not in text
     assert done.codes("r.pdf") == {"scanner_text"}
+
+
+def test_scanner_form_loses_only_its_running_header_and_footer(tmp_path):
+    pages = []
+    for number in range(1, 4):
+        rows = [
+            # Words of the header and footer, but in the body.
+            ("Deposito Esempio chiuso", "1,00"),
+            (f"Voce {number}", f"{number}0,00"),
+            ("Ricevuta", f"{number},50"),
+            ("Pagina allegata", "no"),
+        ]
+        page = [(810, 9, [(60, "Deposito Esempio"), (420, "Ricevuta merci")])]
+        if number == 2:
+            page.append((790, 9, [(60, "Copia per il cliente")]))
+        page += [(700 - i * 30, 11, [(60, a), (420, b)]) for i, (a, b) in enumerate(rows)]
+        page.append((30, 9, [(60, f"Pagina {number} di 3")]))
+        pages.append(page)
+    scanner(tmp_path / "f.pdf", *pages)
+    done = convert(tmp_path)
+    bodies = done.text("f.pdf").split("<!-- text recognized by the scanner -->")[1:]
+    assert len(bodies) == 3
+    for number, (body, page) in enumerate(zip(bodies, pages, strict=True), 1):
+        kept = ["   ".join(value for _, value in cells) for _, _, cells in page[1:-1]]
+        assert [line for line in body.split("\n") if line and not line.startswith(("<!--", "!["))] == kept, number
+    assert done.codes("f.pdf") == {"scanner_text"}
 
 
 def test_scanner_text_of_a_book_is_not_split_in_rows(tmp_path):

@@ -161,7 +161,7 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         if letters >= 20 and not broken and share > 0.8 and _hidden_text(page):
             traced.append(number)
             pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
-            plain = as_form(positions[number - 1]) or strip_margin_lines(_HYPHEN.sub("", text), margin)
+            plain = strip_margin_lines(as_form(positions[number - 1]) or _HYPHEN.sub("", text), margin)
             body = f"{pictures}\n\n<!-- text recognized by the scanner -->\n\n{plain}".strip()
         elif letters and not broken:
             body = headings.fix(number, strip_margins(body, margin))
