@@ -52,7 +52,7 @@ progetto\
 
 Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
-Per rifare un documento usa `--force`, oppure cancella il `.md`. Serve anche se hai cancellato solo la cartella `.assets`: con il `.md` presente il documento risulta già aggiornato.
+Per rifare un documento usa `--force`, oppure cancella il `.md`. Se hai cancellato la cartella `.assets`, o una delle immagini del documento, basta rilanciare la conversione: viene rifatto, a meno che tu abbia modificato il `.md`.
 
 mdall non cancella i tuoi file:
 

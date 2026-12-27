@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import uuid
@@ -106,6 +107,114 @@ def test_own_pictures_folder_is_reused(tmp_path, apart):
     plain.save(source / "doc.docx")
     assert only(convert(source, out)).output == str(folder / "doc.md")
     assert not (folder / "doc.assets").exists() and not (folder / "doc.docx.md").exists()
+
+
+def state_of(source):
+    """What the engine would do now with a document that has not changed: None is convert again."""
+    (job,) = plan([source], None)
+    mark = writer.read_header(job.target)[0]["fingerprint"]
+    return writer.check_existing(job, mark, False)[0]
+
+
+@pytest.mark.parametrize("gone", ["folder", "picture"])
+def test_missing_pictures_are_made_again(tmp_path, gone):
+    samples.docx(tmp_path / "doc.docx")
+    convert(tmp_path / "doc.docx")
+    assets = tmp_path / "doc.assets"
+    (assets / "mia.txt").write_text("mia", "utf-8")
+    before = tree(assets)
+    (picture,) = set(before) - {"_mdall.json", "mia.txt"}
+    if gone == "folder":
+        shutil.rmtree(assets)
+        del before["mia.txt"]
+    else:
+        (assets / picture).unlink()
+    assert only(convert(tmp_path / "doc.docx")).status == "ok"
+    assert tree(assets) == before
+    assert only(convert(tmp_path / "doc.docx")).status == "skipped"
+    (assets / picture).write_bytes(b"mine")  # changed on purpose, not missing
+    assert only(convert(tmp_path / "doc.docx")).status == "skipped"
+
+
+def test_edited_markdown_with_missing_pictures_is_kept(tmp_path):
+    samples.docx(tmp_path / "doc.docx")
+    convert(tmp_path / "doc.docx")
+    target = tmp_path / "doc.md"
+    target.write_text(target.read_text("utf-8") + "\nmia nota", "utf-8")
+    before = target.read_bytes()
+    shutil.rmtree(tmp_path / "doc.assets")
+    assert only(convert(tmp_path / "doc.docx")).status == "skipped"
+    assert target.read_bytes() == before and not (tmp_path / "doc.assets").exists()
+
+
+def test_text_that_looks_like_a_picture_link_is_not_a_missing_picture(tmp_path):
+    source = tmp_path / "report.txt"
+    source.write_text("![x](report.assets/a.png)", "utf-8")
+    convert(source)
+    assert only(convert(source)).status == "skipped"
+    # The same next to a real picture: only what was written counts.
+    (job,) = plan([source], None)
+    body = f"![p]({ASSET_SCHEME}b.png) ![x](report.assets/a.png)"
+    writer.write(job, Result(body, "test", assets={"b.png": b"picture"}), "txt", "1", "1", True)
+    assert state_of(source) == "skipped"
+
+
+def test_missing_picture_is_looked_for_under_its_new_name(tmp_path):
+    source, copy, assets = tmp_path / "doc.txt", tmp_path / "copia.md", tmp_path / "doc.assets"
+    source.write_text("testo", "utf-8")
+    copy.write_bytes(again(source, b"one").read_bytes())
+    again(source, b"new", b"two")  # a.png stays for the copy: the new one is a-1.png
+    assert state_of(source) == "skipped"
+    (assets / "a-1.png").unlink()
+    assert state_of(source) is None
+    again(source, b"new", b"two")
+    assert state_of(source) == "skipped"
+    (assets / "b.png").unlink()  # one of two
+    assert state_of(source) is None
+
+
+def test_missing_picture_of_another_markdown_is_converted_only_once(tmp_path):
+    source, copy, assets = tmp_path / "doc.txt", tmp_path / "copia.md", tmp_path / "doc.assets"
+    source.write_text("testo", "utf-8")
+    copy.write_bytes(again(source, b"one").read_bytes())
+    again(source, b"new", b"new")  # equal pictures share a name, and a.png stays for the copy
+    assert writer.read_header(tmp_path / "doc.md")[0]["pictures"] == 1
+    assert state_of(source) == "skipped"
+    (assets / "a.png").unlink()  # only the copy uses it
+    assert state_of(source) is None
+    again(source, b"new", b"new")
+    assert state_of(source) == "skipped"
+
+
+def test_deleted_marker_is_written_again(tmp_path):
+    samples.docx(tmp_path / "doc.docx")
+    convert(tmp_path / "doc.docx")
+    assets = tmp_path / "doc.assets"
+    (assets / "mia.txt").write_text("mia", "utf-8")
+    before = tree(assets)
+    (assets / "_mdall.json").unlink()
+    assert only(convert(tmp_path / "doc.docx")).status == "ok"
+    assert tree(assets) == before
+    assert only(convert(tmp_path / "doc.docx")).status == "skipped"
+
+
+def test_file_in_place_of_the_pictures_folder_is_a_conflict(tmp_path):
+    samples.docx(tmp_path / "doc.docx")
+    convert(tmp_path / "doc.docx")
+    assets, before = tmp_path / "doc.assets", (tmp_path / "doc.md").read_bytes()
+    shutil.rmtree(assets)
+    assets.write_text("mio", "utf-8")
+    assert only(convert(tmp_path / "doc.docx")).status == "conflict"
+    assert assets.read_text("utf-8") == "mio" and (tmp_path / "doc.md").read_bytes() == before
+
+
+def test_picture_that_is_its_own_original_is_not_missing(tmp_path):
+    source = tmp_path / "foto.png"
+    source.write_bytes(b"picture")
+    (job,) = plan([source], None)
+    result = Result(f"![f]({ASSET_SCHEME}original.png)", "test", assets={"original.png": b"picture"})
+    writer.write(job, result, "png", "0", "0")
+    assert state_of(source) == "skipped" and not (tmp_path / "foto.assets").exists()
 
 
 def pictured(folder):

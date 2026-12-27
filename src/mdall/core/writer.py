@@ -29,6 +29,7 @@ from .textio import table
 INDEX = "_index.md"
 MARKER = "_mdall.json"  # in each pictures folder: the source name and the hash of every picture
 FOLDER_ID = "source_folder_id"  # in the header, only in a chosen folder: tells apart documents with the same name
+PICTURES = "pictures"  # in the header, only if any: how many this file has in the pictures folder
 _HASH_LINE = re.compile(r"^output_sha256: .*$", re.M)
 _SIDECARS = (".srt", ".vtt")
 _STAGE = re.compile(r"\.mdall-[0-9a-f]{8}", re.I)  # the name of the folder where `write` prepares its files
@@ -381,6 +382,22 @@ def read_header(path: Path) -> tuple[dict | None, bool]:
     return header, header["output_sha256"] == _seal(text)
 
 
+def _lacks_pictures(target: Path, header: dict) -> bool:
+    """A picture of this file is gone. The header tells that there are some, as the text can hold what only looks
+    like a link, and the marker tells their names. Only existence is checked: a picture the user edited is there."""
+    count = header.get(PICTURES)
+    if not count:  # none, or a file of an earlier version, which does not tell: it stays as it is
+        return False
+    assets = long_path(assets_of(target))
+    listed = _listed(assets)  # it can list more: pictures kept for another Markdown file
+    try:
+        with os.scandir(assets) as entries:  # once, as there can be thousands
+            there = {entry.name for entry in entries if entry.is_file()}
+    except OSError:
+        return True
+    return len(listed) < count or not listed.keys() <= there
+
+
 def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dict]:
     """None: convert. SKIPPED: up to date. CONFLICT: would overwrite someone's text."""
     target = job.target
@@ -392,7 +409,8 @@ def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dic
         return Status.CONFLICT, {}
     if force:
         return None, {}
-    if header.get("fingerprint") == mark:
+    # Missing pictures are made again, but not at the price of an edited text.
+    if header.get("fingerprint") == mark and not (untouched and _lacks_pictures(target, header)):
         return Status.SKIPPED, header
     return (None if untouched else Status.CONFLICT), header
 
@@ -445,6 +463,7 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force
         "status": status.value,
         **{k: v for k, v in result.metadata.items() if v not in (None, "", [], {})},
         "warnings": [str(w) for w in warnings],
+        **({PICTURES: len({names[name] for name in hashes})} if hashes else {}),  # equal ones can share a name
         "converter": f"mdall {__version__} ({result.converter})",
         "converted_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "source_sha256": source_hash,
