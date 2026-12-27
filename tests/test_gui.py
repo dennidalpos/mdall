@@ -9,7 +9,7 @@ from mdall.core.models import LOSS
 from mdall.gui import session as module
 from mdall.gui.guard import LocalOnly
 from mdall.gui.i18n import TEXTS
-from mdall.gui.session import Session
+from mdall.gui.session import Session, beginning
 
 
 @pytest.fixture
@@ -78,6 +78,18 @@ def test_index_of_someone_else_has_its_own_row(session, tmp_path):
     kept = next(r for r in session.rows.values() if r["status"] == "conflict")
     assert (kept["file"], kept["codes"]) == ("_index.md", ["index_not_ours"])
     assert kept["output"] == str(session.output / "_index.md")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252", "utf-16"])
+def test_preview_of_files_of_other_programs(tmp_path, encoding):
+    path = tmp_path / "_index.md"
+    data = "Attività\r\nPerché no".encode(encoding)
+    path.write_bytes(data)
+    assert beginning(path, 100) == "Attività\nPerché no"
+    assert beginning(path, 8) == "Attività"
+    assert path.read_bytes() == data
+    with pytest.raises(OSError):
+        beginning(tmp_path / "no.md", 100)
 
 
 def test_missing_source_and_empty_folder(session, tmp_path):

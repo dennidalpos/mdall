@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..core.models import Job, Options, Outcome, Status
 from ..core.runner import Runner
+from ..core.textio import decode
 from .i18n import TEXTS
 
 DONE = {s.value for s in Status}
@@ -18,6 +19,16 @@ DONE = {s.value for s in Status}
 
 def settings_file() -> Path:
     return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "mdall" / "settings.json"
+
+
+def beginning(path: str | Path, size: int) -> str:
+    """The first characters of a text file."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read(size)
+    except UnicodeDecodeError:  # not from mdall: an _index.md of another program is in the list too
+        text, _ = decode(Path(path).read_bytes())
+        return text.replace("\r\n", "\n")[:size]
 
 
 class Session:

@@ -15,7 +15,7 @@ from nicegui import app, ui
 
 from .guard import LocalOnly
 from .i18n import TEXTS, system_language
-from .session import Session
+from .session import Session, beginning
 
 PREVIEW = 100_000
 PAGE = 50
@@ -72,8 +72,7 @@ def preview(row: dict) -> None:
     if not row["output"]:
         return
     try:
-        with open(row["output"], encoding="utf-8") as f:
-            text = f.read(PREVIEW + 1)
+        text = beginning(row["output"], PREVIEW + 1)
     except OSError:
         ui.notify(t("missing", path=row["output"]), type="warning")
         return
