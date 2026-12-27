@@ -4,10 +4,13 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
+import threading
 import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 import samples
@@ -344,6 +347,156 @@ def test_foreign_markdown_that_appears_while_converting_is_kept(tmp_path):
     (tmp_path / "a.md").write_text("di altri", "utf-8")
     assert convert_job(job, Options(force=True), "0", "0").status == "conflict"
     assert (tmp_path / "a.md").read_text("utf-8") == "di altri"
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("before", ["present", "missing"])
+def test_markdown_edited_while_converting_is_kept(tmp_path, before, force):
+    source = tmp_path / "doc.txt"
+    source.write_text("testo", "utf-8")
+    job = made(source)
+    text = job.target.read_text("utf-8") + "\nmia nota"
+    if before == "missing":
+        job.target.unlink()
+        (job,) = plan([source], None)
+    job.target.write_text(text, "utf-8")
+    now = tree(tmp_path)
+    if force:
+        assert convert_job(job, Options(force=True), "1", "1").status == "ok"
+        assert "mia nota" not in job.target.read_text("utf-8")
+    else:
+        assert convert_job(job, Options(), "1", "1").status == "conflict"
+        assert tree(tmp_path) == now
+
+
+def test_markdown_edited_while_copying_the_users_files_is_kept(tmp_path, monkeypatch):
+    source = tmp_path / "doc.txt"
+    source.write_text("testo", "utf-8")
+    job = made(source)
+    (tmp_path / "doc.assets" / "mia.txt").write_text("mia", "utf-8")
+    text = job.target.read_text("utf-8") + "\nmia nota"
+    before = tree(tmp_path / "doc.assets")
+    real = writer.shutil.copy2
+
+    def copy(*args):
+        job.target.write_text(text, "utf-8")
+        return real(*args)
+
+    monkeypatch.setattr(writer.shutil, "copy2", copy)
+    with pytest.raises(ConversionError, match="edited"):
+        made(source, b"new")
+    assert job.target.read_text("utf-8") == text and tree(tmp_path / "doc.assets") == before
+    assert not list(tmp_path.glob(".mdall-*"))
+
+
+def links(markdown):
+    """The content of every picture a Markdown file links."""
+    found = re.findall(r"\]\(([^)]+)\)", markdown.read_text("utf-8"))
+    return [(markdown.parent / unquote(link)).read_bytes() for link in found]
+
+
+def again(source, *pictures, force=False):
+    """Convert again with these pictures, named a.png, b.png and so on."""
+    (job,) = plan([source], None)
+    assets = {f"{letter}.png": data for letter, data in zip("abc", pictures, strict=False)}
+    body = " ".join(f"![p]({ASSET_SCHEME}{name})" for name in assets)
+    mark = uuid.uuid4().hex
+    state, _ = writer.check_existing(job, mark, force)
+    assert state is None, state
+    writer.write(job, Result(body, "test", assets=assets), "txt", "1", mark, force)
+    assert links(job.target) == list(pictures)
+    assert writer.read_header(job.target)[1]  # the seal is that of the final text
+    return job.target
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("stem", ["doc", "il mio doc"])
+def test_pictures_used_by_another_markdown_stay(tmp_path, stem, force):
+    source, copy, assets = tmp_path / f"{stem}.txt", tmp_path / "copia.md", tmp_path / f"{stem}.assets"
+    source.write_text("testo", "utf-8")
+    copy.write_bytes(again(source, b"one", b"two").read_bytes())
+    (assets / "mia.txt").write_text("mia", "utf-8")
+    (assets / "a-1.png").write_bytes(b"mine")
+    for _ in range(3):  # the copies do not pile up
+        again(source, b"new", b"one", b"new", force=force)
+        assert links(copy) == [b"one", b"two"]
+        files = tree(assets)
+        marker = json.loads(files.pop("_mdall.json"))
+        # The name a-1.png is of the user, "one" is already there and "new" is written once.
+        assert files == {"a.png": b"one", "b.png": b"two", "a-2.png": b"new", "a-1.png": b"mine", "mia.txt": b"mia"}
+        assert set(marker["files"]) == {"a.png", "b.png", "a-2.png"}
+    again(source)  # without pictures
+    assert links(copy) == [b"one", b"two"]
+    copy.unlink()  # nobody uses the old ones any more
+    again(source, b"new")
+    assert set(tree(assets)) == {"_mdall.json", "a.png", "a-1.png", "mia.txt"}
+
+
+def test_picture_changed_by_the_user_and_used_by_another_markdown_stays(tmp_path):
+    source, copy, assets = tmp_path / "doc.txt", tmp_path / "copia.md", tmp_path / "doc.assets"
+    source.write_text("testo", "utf-8")
+    copy.write_bytes(again(source, b"one").read_bytes())
+    (assets / "a.png").write_bytes(b"mine")
+    for picture in (b"one", b"new"):
+        again(source, picture)
+        assert links(copy) == [b"mine"]
+    assert "a.png" not in json.loads((assets / "_mdall.json").read_bytes())["files"]
+
+
+def test_kept_pictures_folder_is_still_own(tmp_path):
+    source, copy, assets = tmp_path / "doc.txt", tmp_path / "copia.md", tmp_path / "doc.assets"
+    source.write_text("testo", "utf-8")
+    copy.write_bytes(again(source, b"one").read_bytes())
+    again(source, b"new").unlink()
+    assert [job.rel for job in plan([tmp_path], None)] == ["doc.txt"]  # the pictures are not inputs
+    before = tree(assets)
+    assert again(source, b"other").name == "doc.txt.md"
+    assert tree(assets) == before
+    (tmp_path / "doc.txt.md").unlink()
+    copy.unlink()
+    assert again(source, b"other").name == "doc.md"
+    assert set(tree(assets)) == {"_mdall.json", "a.png"}
+
+
+def test_similar_name_does_not_use_the_pictures(tmp_path):
+    for name in ("doc.txt", "mio doc.txt"):
+        (tmp_path / name).write_text("testo", "utf-8")
+        again(tmp_path / name, b"one", b"two")
+    again(tmp_path / "doc.txt", b"new")
+    assert set(tree(tmp_path / "doc.assets")) == {"_mdall.json", "a.png"}
+    (tmp_path / "mio doc.md").write_bytes((tmp_path / "doc.md").read_bytes())  # now a copy of the other
+    again(tmp_path / "doc.txt", b"newer")
+    assert links(tmp_path / "mio doc.md") == [b"new"]
+
+
+@pytest.mark.parametrize("name", ["(doc.md", "'doc.md", "=doc.md"])
+def test_renamed_markdown_that_looks_like_a_link_keeps_its_pictures(tmp_path, name):
+    source, renamed = tmp_path / "doc.txt", tmp_path / name
+    source.write_text("testo", "utf-8")
+    text = again(source, b"one").read_text("utf-8")
+    (tmp_path / "doc.md").unlink()
+    renamed.write_text(text + "\n<img src='doc.assets/a.png'> <img src=doc.assets/a.png>\n", "utf-8")
+    assert again(source).name == "doc.txt.md"
+    assert links(renamed) == [b"one"]
+
+
+def test_markdown_read_by_another_worker_is_still_replaced(tmp_path):
+    source = tmp_path / "doc.txt"
+    source.write_text("testo", "utf-8")
+    reader = again(source, b"one").open("rb")
+    timer = threading.Timer(0.1, reader.close)
+    timer.start()
+    try:
+        again(source, b"new")
+    finally:
+        timer.join()
+
+
+def test_renamed_picture_with_a_name_that_starts_another():
+    names = {"a.png": "a-1.png", "a.png.png": "a.png.png", "b.png": "b (1).png"}
+    body = " ".join(ASSET_SCHEME + name for name in names)
+    want = " ".join(ASSET_SCHEME + name for name in ("a-1.png", "a.png.png", "b%20%281%29.png"))
+    assert writer._rename_links(body, names) == want
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")

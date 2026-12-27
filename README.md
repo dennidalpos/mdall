@@ -57,7 +57,9 @@ Per rifare un documento usa `--force`, oppure cancella il `.md`. Serve anche se 
 mdall non cancella i tuoi file:
 
 - **I file che aggiungi a una cartella `.assets`** restano anche quando il documento viene riconvertito. Se modifichi un'immagine estratta, la tua copia resta con un numero nel nome, per esempio `image-1 (1).png`.
+- **Se un altro `.md` accanto usa le immagini** di una cartella `.assets`, per esempio una copia rinominata, quelle immagini restano com'erano anche dopo una riconversione. Le immagini nuove prendono un altro nome se serve, per esempio `image-1-1.png`, quindi la cartella può crescere. Le vecchie vengono tolte alla prima riconversione in cui nessun altro `.md` usa la cartella.
 - **I `.md` che non sono di mdall** non vengono sovrascritti, nemmeno con `--force`.
+- **Se modifichi un `.md` mentre il suo documento viene convertito**, le tue modifiche restano e il risultato è `conflict`, se non usi `--force`.
 - **Se manca il `.md`**, la sua cartella `.assets` viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti resta com'è, e il nuovo `.md` prende il nome con l'estensione. Se converti l'intera cartella, i file di una `.assets` modificata vengono trattati come file da convertire.
 - **Le cartelle create dalla versione 0.1.0** non hanno l'elenco: mdall conserva tutto, quindi possono restare vecchie immagini non più usate.
 

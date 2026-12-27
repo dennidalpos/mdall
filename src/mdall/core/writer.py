@@ -7,12 +7,15 @@ import json
 import os
 import re
 import shutil
+import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, unquote
 
 import yaml
@@ -87,6 +90,16 @@ def is_own_folder(folder: Path, source: str | None = None) -> bool:
         return False  # in doubt, it is someone else's
 
 
+def _patiently(action: Callable[..., Any], *args: Any) -> Any:
+    """On Windows a file cannot be replaced while another worker reads it, nor the reverse: wait a moment."""
+    for pause in (0.02, 0.05, 0.1, 0.2, 0.4):
+        try:
+            return action(*args)
+        except PermissionError:
+            time.sleep(pause)
+    return action(*args)
+
+
 def _mentioned(assets: Path, leaving: Path | None) -> bool:
     """A Markdown file beside the folder, other than `leaving`, uses these pictures: a renamed one, for example."""
     wanted = assets.name.casefold()
@@ -96,8 +109,11 @@ def _mentioned(assets: Path, leaving: Path | None) -> bool:
                 continue
             if leaving and os.path.samefile(path, leaving):
                 continue
-            text = path.read_text("utf-8")
-            if wanted in text.casefold() or wanted in unquote(text).casefold():
+            text = _patiently(path.read_text, "utf-8").casefold()
+            # my report.md links my%20report.assets/, which is not report.assets. Only as mdall writes it:
+            # in (report.md, the text "(report.assets/" is a link to the other folder.
+            text = text.replace(f"{quote(assets_of(path).name)}/".casefold(), "/")
+            if wanted in text or wanted in unquote(text).casefold():
                 return True
     except (OSError, UnicodeDecodeError):
         return True  # what cannot be read may use them
@@ -119,17 +135,62 @@ def _is_link(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
-def _keep_added(old: Path, new: Path) -> None:
-    """Copy to `new` what mdall did not write in `old`: files the user added or changed.
+def _listed(folder: Path) -> dict:
+    """What the marker says mdall wrote in the folder: the hash of each picture."""
+    try:
+        return dict(json.loads((folder / MARKER).read_bytes())["files"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {}
+
+
+def _choose_names(target: Path, pictures: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (the name each new picture gets, the old pictures of mdall that stay), given the hashes.
+
+    When another Markdown file uses the folder, all that is there keeps its name and content.
+    A new picture then takes the name of an old one with the same content, or a free name."""
+    names, assets = {name: name for name in pictures}, long_path(assets_of(target))
+    if not target.exists() or not assets.is_dir():
+        return names, {}
+    found = {p.name: sha256(p) if p.is_file() else "" for p in map(long_path, assets.iterdir()) if p.name != MARKER}
+    # Looking into the other files takes time: not needed if nothing would change.
+    if found.items() <= pictures.items() or not _mentioned(assets, leaving=target):
+        return names, {}
+    listed = _listed(assets)
+    stay = {name: digest for name, digest in found.items() if listed.get(name) == digest}
+    same = {digest: name for name, digest in stay.items()}
+    there = {name.casefold() for name in found}
+    taken = there | {name.casefold() for name in pictures}
+    for name, digest in pictures.items():
+        if found.get(name) == digest:
+            continue
+        if digest not in same:
+            free, number = name, 0
+            while free.casefold() in (taken if number else there):
+                number += 1
+                free = f"{Path(name).stem}-{number}{Path(name).suffix}"
+            taken.add(free.casefold())
+            same[digest] = free
+        names[name] = same[digest]
+    return names, stay
+
+
+def _rename_links(body: str, names: dict[str, str]) -> str:
+    """Point the links to the pictures that got another name."""
+    if all(name == new for name, new in names.items()):
+        return body
+    longest_first = sorted(names, key=len, reverse=True)  # a.png is also the start of a.png.png
+    links = re.compile(re.escape(ASSET_SCHEME) + f"({'|'.join(map(re.escape, longest_first))})")
+    return links.sub(lambda m: m[0] if names[m[1]] == m[1] else ASSET_SCHEME + quote(names[m[1]]), body)
+
+
+def _keep_added(old: Path, new: Path, stay: dict[str, str]) -> None:
+    """Copy to `new` what mdall did not write in `old`, files the user added or changed, and the pictures in `stay`.
 
     Without a marker (folders of version 0.1.0) nobody can tell, so everything is kept.
     Copied, not moved, so that `old` can still go back if the swap fails."""
     if _is_link(old) or not old.is_dir():
         raise ConversionError("conflict", "The pictures folder is a link or a file, so it was kept")
-    try:
-        listed = dict(json.loads((old / MARKER).read_bytes())["files"])
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        listed = {}
+    listed = _listed(old)
     for path in map(long_path, old.iterdir()):
         if path.name == MARKER:
             continue
@@ -138,7 +199,8 @@ def _keep_added(old: Path, new: Path) -> None:
         target = long_path(new / path.name)
         if path.is_file():
             digest = sha256(path)
-            if listed.get(path.name) == digest or (target.is_file() and sha256(target) == digest):
+            replaced = listed.get(path.name) == digest and path.name not in stay
+            if replaced or (target.is_file() and sha256(target) == digest):
                 continue
         number = 0
         while os.path.lexists(target):  # the new picture needs the name, as the text links it
@@ -245,11 +307,22 @@ def _drop_old_name(job: Job) -> None:
             # The two go together: if the folder has to stay, its Markdown file stays too.
             if os.path.lexists(assets) and not _may_go(assets, job.name, leaving=path):
                 continue
-            path.unlink()
+            _patiently(path.unlink)
             shutil.rmtree(assets, ignore_errors=True)
 
 
-def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tuple[Path, Status]:
+def _check_again(target: Path, force: bool) -> None:
+    """Converting can take minutes, and meanwhile the user may have written in the Markdown file."""
+    if not target.exists():
+        return
+    header, untouched = read_header(target)
+    if header is None:
+        raise ConversionError("conflict", "The Markdown file is not from mdall, so it was kept")
+    if not (untouched or force):
+        raise ConversionError("conflict", "The Markdown file was edited during the conversion, so it was kept")
+
+
+def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force: bool = False) -> tuple[Path, Status]:
     target = job.target
     target.parent.mkdir(parents=True, exist_ok=True)
     warnings = [*job.warnings, *result.warnings]
@@ -260,6 +333,9 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tu
     if original in result.assets and job.folder == job.source.parent:
         del result.assets[original]  # the picture is already there
         body = body.replace(ASSET_SCHEME + original, quote(job.source.name))
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in result.assets.items()}
+    names, stay = _choose_names(target, hashes)
+    body = _rename_links(body, names)
     body = body.replace(ASSET_SCHEME, quote(assets.name) + "/")
     header = {
         "source": job.label,
@@ -285,27 +361,27 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tu
     try:
         stage.mkdir()
         (stage / "md").write_text(text, "utf-8", newline="\n")
-        if result.assets:
+        if result.assets or stay:
             (stage / "assets").mkdir()
             for name, data in result.assets.items():
-                long_path(stage / "assets" / name).write_bytes(data)
-            hashes = {name: hashlib.sha256(data).hexdigest() for name, data in result.assets.items()}
-            long_path(stage / "assets" / MARKER).write_text(json.dumps({"source": job.name, "files": hashes}), "utf-8")
-        # Asked again, as converting can take minutes.
-        if target.exists() and not is_ours(target):
-            raise ConversionError("conflict", "The Markdown file is not from mdall, so it was kept")
+                long_path(stage / "assets" / names[name]).write_bytes(data)
+            # The old pictures that stay are listed too: they go when no other file uses the folder.
+            files = stay | {names[name]: digest for name, digest in hashes.items()}
+            long_path(stage / "assets" / MARKER).write_text(json.dumps({"source": job.name, "files": files}), "utf-8")
+        _check_again(target, force)
         if os.path.lexists(assets):
             os.replace(assets, old)  # once moved aside, nothing can slip in before the swap
             if target.exists():
-                _keep_added(old, long_path(stage / "assets"))
+                _keep_added(old, long_path(stage / "assets"), stay)
             elif not _may_go(assets, job.name, now=old):
                 raise ConversionError(
                     "conflict", "The pictures folder was changed, is in use or is not from mdall, so it was kept"
                 )
+            _check_again(target, force)  # copying the user's files can take a while too
         if (stage / "assets").exists():
             os.replace(stage / "assets", assets)
             placed = True
-        os.replace(stage / "md", target)
+        _patiently(os.replace, stage / "md", target)
         done = True
     finally:
         if not done and os.path.lexists(old):

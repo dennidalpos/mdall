@@ -20,7 +20,7 @@ def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outc
         if job.source.stat().st_size == 0:
             raise ConversionError("empty_file", "The file is empty")
         result = formats.converter_for(key)(job, options, ext)
-        target, outcome.status = writer.write(job, result, ext, source_hash, mark)
+        target, outcome.status = writer.write(job, result, ext, source_hash, mark, options.force)
         outcome.output = plain_path(target)
         outcome.title = result.title or job.name
         outcome.characters = len(result.markdown)
