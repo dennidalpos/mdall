@@ -199,6 +199,23 @@ def test_which_skipped_words_are_added(monkeypatch):
     ]
 
 
+def test_equal_words_of_a_bad_line_are_all_kept(monkeypatch):
+    class Item:
+        def __init__(self, first, confidence):
+            self.first, self.confidence = first, confidence
+
+        def IsAtBeginningOf(self, _):
+            return self.first
+
+        def Confidence(self, _):
+            return self.confidence
+
+    row = [("Totale", 90), ("1250", 90), ("1250", 90), ("xx", 5), ("yyyyyyyyyyyyyyyy", 5), ("euro", 90), ("euro", 90)]
+    monkeypatch.setattr(ocr, "_found", lambda *_: iter([(Item(i == 0, sure), text) for i, (text, sure) in enumerate(row)]))
+    text, gaps = ocr._clear(Image.new("L", (200, 200), 255), Options().languages, 200)
+    assert (text, gaps) == ("Totale 1250 1250 [?] euro euro", True)
+
+
 def test_pictures_and_logos_are_not_skipped_text():
     chance = random.Random(3)
     image = page(0)

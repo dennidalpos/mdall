@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,11 @@ def _found(languages: str, level: int) -> Iterator[tuple[Any, str]]:
         yield item, text
 
 
+def _join(words: Iterable[str]) -> str:
+    """One gap stands for all the unreadable words in a row. Equal words in a row are all there: "1250 1250"."""
+    return re.sub(r"\[\?\]( \[\?\])+", GAP, " ".join(words))
+
+
 def _patchy(languages: str) -> bool:
     """Whether much of the text just read by `_read` is in lines that are probably wrong."""
     import tesserocr
@@ -105,7 +110,7 @@ def _skipped(image: Image.Image, languages: str, dpi: int) -> str:
             if any(len(re.findall(r"[^\W_]", text)) >= 3 for text in sure):
                 # Beside a real word a short one counts too, as in "Step 2". Other signs are mostly edges of boxes.
                 kept = (text if good else GAP for text, good in words if re.search(r"[^\W_]|[%€$£&+]", text))
-                lines.append(re.sub(r"\[\?\]( \[\?\])+", GAP, " ".join(kept)))
+                lines.append(_join(kept))
         # As a list, unrelated words stay apart and nothing in them can go on after the block, or hide what follows.
         return "\n".join(f"- {text}" for text in lines).replace("<!--", "<! --") if letters >= BAD_CHARS else ""
     finally:
@@ -139,7 +144,7 @@ def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
         gaps = True
         sure = [text if c >= CLEAR and len(re.findall(r"\w", text)) >= 4 else GAP for text, c in words]
         if any(text != GAP for text in sure):
-            kept.append(" ".join(text for text, _ in itertools.groupby(sure)))
+            kept.append(_join(sure))
     return "\n".join(kept), gaps
 
 
