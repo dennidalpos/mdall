@@ -249,13 +249,19 @@ class Runner:
             raise errors[0]
         ordered = [outcomes[rel] for rel in sorted(outcomes)]
         if ordered and out:
+            index, problem = out / writer.INDEX, None
             try:
-                writer.write_index(out, ordered)
+                if writer.write_index(out, ordered) is None:
+                    message = f"{writer.INDEX} is not from mdall, so it was kept and the documents are not listed"
+                    problem = Outcome(writer.INDEX, Status.CONFLICT, str(index), error=message, error_code="index_not_ours")
             except OSError as e:  # the documents are done: say what is missing, do not fail
                 message = f"The index cannot be written: {e.strerror or e}"
-                outcome = Outcome(writer.INDEX, Status.FAILED, error=message, error_code="index_not_written")
-                emit("finished", Job(out / writer.INDEX, writer.INDEX, writer.INDEX, folder=out), outcome)
-                ordered.append(outcome)
+                problem = Outcome(writer.INDEX, Status.FAILED, error=message, error_code="index_not_written")
+            if problem:
+                # A document can be called _index.md too: the window needs another name to keep both rows.
+                rel = index.as_posix() if writer.INDEX in outcomes else writer.INDEX
+                emit("finished", Job(index, rel, writer.INDEX, folder=out), problem)
+                ordered.append(problem)
         return ordered
 
     def _one(self, job: Job, tmp: Path, todo: _Board, emit: Event, worker: _Worker | None) -> tuple[Outcome, _Worker | None]:

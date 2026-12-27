@@ -64,7 +64,7 @@ mdall non cancella i tuoi file:
 - **Se manca il `.md`**, la sua cartella `.assets` viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti resta com'è, e il nuovo `.md` prende il nome con l'estensione. Se converti l'intera cartella, i file di una `.assets` modificata vengono trattati come file da convertire.
 - **Le cartelle create dalla versione 0.1.0** non hanno l'elenco: mdall conserva tutto, quindi possono restare vecchie immagini non più usate.
 
-Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi. Se hai modificato l'indice a mano, la tua versione resta come `_index (1).md`. Un `_index.md` che non è di mdall non viene toccato, e in quel caso l'elenco non viene scritto.
+Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi. Se hai modificato l'indice a mano, la tua versione resta come `_index (1).md`. Un `_index.md` che non è di mdall non viene toccato: in quel caso l'elenco non viene scritto, e `_index.md` compare tra i risultati come `conflict`.
 
 Nella cartella a parte possono stare documenti con lo stesso nome presi da cartelle diverse, anche in esecuzioni separate. Il primo `report.pdf` diventa `report.md`, il secondo prende un codice nel nome, per esempio `report-1a2b3c.md`, e lo conserva alle conversioni successive. Per riconoscerli, mdall scrive nel `.md` un codice della cartella di origine, mai il suo nome. Se sposti la cartella di origine, il documento conta come nuovo e ottiene un secondo `.md`. Senza codice sono solo i `.md` salvati accanto all'originale, che nessun altro documento sostituisce finché l'originale è lì, e quelli creati fino alla versione 0.1.3, che vengono aggiornati dal primo documento con lo stesso nome.
 
@@ -83,7 +83,7 @@ Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamen
 | `failed` | Non convertito: file danneggiato, protetto, cartella non leggibile o altro errore |
 | `unsupported` | Formato non supportato |
 | `skipped` | Già aggiornato |
-| `conflict` | Il `.md` o la sua cartella `.assets` è stato modificato o non è di mdall, ed è rimasto com'era |
+| `conflict` | Lasciato com'era: `.md` o `.assets` modificati o non di mdall, `_index.md` non di mdall, cartella `.mdall-` rimasta |
 
 ## Formati
 

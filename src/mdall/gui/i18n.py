@@ -84,6 +84,7 @@ TEXTS = {
         "unreadable": "Il file non si può aprire: forse è in uso o mancano i permessi",
         "conversion_error": "Errore durante la conversione",
         "index_not_written": "I documenti sono pronti, ma l'indice non si può scrivere: forse è aperto o in sola lettura",
+        "index_not_ours": "C'era già un _index.md non di mdall: non è stato toccato, quindi l'elenco dei documenti manca",
     },
     "en": {
         "tagline": "Documents and media to Markdown, without leaving your PC",
@@ -163,6 +164,7 @@ TEXTS = {
         "unreadable": "The file cannot be opened: it may be in use, or you lack permission",
         "conversion_error": "Error during conversion",
         "index_not_written": "The documents are ready, but the index cannot be written: it may be open or read-only",
+        "index_not_ours": "An _index.md not from mdall was already there: it was left alone, so there is no list of documents",
     },
 }
 

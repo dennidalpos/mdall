@@ -14,7 +14,9 @@ from pathlib import Path
 import pytest
 from conftest import convert
 from PIL import Image, ImageDraw, ImageFont, TiffImagePlugin
+from typer.testing import CliRunner
 
+from mdall import cli
 from mdall.core import Options, Runner, writer
 from mdall.core.models import ConversionError, Result
 from mdall.core.resources import long_path, plain_path
@@ -170,6 +172,27 @@ def test_index_that_cannot_be_written(tmp_path):
         ("_index.md", "failed", "index_not_written"),
     ]
     assert ("finished", "_index.md") in seen
+
+
+@pytest.mark.parametrize("force", [[], ["--force"]])
+def test_index_of_someone_else_is_reported(tmp_path, force):
+    source, out = tmp_path / "in", tmp_path / "out"
+    source.mkdir()
+    out.mkdir()
+    (source / "a.txt").write_text("x", "utf-8")
+    theirs = b"# my notes\r\n\xe8\r\n"  # not UTF-8: it must not even be read and written back
+    (out / "_index.md").write_bytes(theirs)
+    command = ["convert", str(source), "-o", str(out), *force]
+    run = CliRunner().invoke(cli.app, [*command, "--json"])
+    assert run.exit_code == 3
+    index = json.loads(run.output)["files"][-1]
+    assert (index["source"], index["status"], index["error_code"]) == ("_index.md", "conflict", "index_not_ours")
+    assert index["output"] == str(out.resolve() / "_index.md")
+    run = CliRunner().invoke(cli.app, command)
+    assert run.exit_code == 3
+    assert "conflict    _index.md  (" in run.output
+    assert (out / "_index.md").read_bytes() == theirs
+    assert sorted(p.name for p in out.iterdir()) == ["_index.md", "a.md"]
 
 
 def test_images_with_16_bits_and_without_resolution(tmp_path):

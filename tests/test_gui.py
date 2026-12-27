@@ -65,6 +65,21 @@ def test_force_lasts_one_run(session, tmp_path):
     assert (tmp_path / "a.md").read_text("utf-8") == edited
 
 
+def test_index_of_someone_else_has_its_own_row(session, tmp_path):
+    source, session.output = tmp_path / "in", tmp_path / "out"
+    source.mkdir()
+    session.output.mkdir()
+    (source / "_index.md").write_text("a document with the name of the index", "utf-8")
+    (session.output / "_index.md").write_text("my notes", "utf-8")
+    session.add([str(source)])
+    session.start()
+    finish(session)
+    assert session.count == {"ok": 1, "conflict": 1}
+    kept = next(r for r in session.rows.values() if r["status"] == "conflict")
+    assert (kept["file"], kept["codes"]) == ("_index.md", ["index_not_ours"])
+    assert kept["output"] == str(session.output / "_index.md")
+
+
 def test_missing_source_and_empty_folder(session, tmp_path):
     (tmp_path / "a.txt").write_text("x", "utf-8")
     session.add([str(tmp_path / "a.txt")])
