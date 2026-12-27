@@ -12,6 +12,8 @@ Lavora tutto sul tuo PC: nessun file viene inviato in rete e nessun modello gene
 
 L'installer non è firmato, quindi Windows SmartScreen può mostrare un avviso. Per proseguire: **Ulteriori informazioni**, poi **Esegui comunque**.
 
+**Se hai la 0.1.0, installa la 0.1.2 o una versione successiva**: la 0.1.0 può cancellare i file che aggiungi alle cartelle `.assets`.
+
 Serve Windows 10 (1809) o 11 a 64 bit. DOC, XLS, PPT e RTF richiedono anche [LibreOffice](https://www.libreoffice.org/).
 
 ## Uso
@@ -124,7 +126,7 @@ Il motore è in `src/mdall/core`, un modulo per ogni famiglia di formati in `src
 
 I test usano solo file generati dal codice: non aggiungere documenti reali, né testi o importi presi da questi.
 
-Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e invia `main`. Quando la CI è verde, invia un tag `v…`. GitHub prova l'installer e prepara una release in bozza, da pubblicare a mano.
+Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e invia `main`. Quando la CI è verde, invia un tag `v…`. GitHub prova l'installer e prepara una release in bozza: scrivi le note, prova l'installer su copie di file e pubblicala a mano. Non spostare un tag già inviato: per ogni correzione serve un nuovo numero.
 
 ## Licenza
 
@@ -136,6 +138,6 @@ Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
-Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. An `_index.md` you edited is kept as `_index (1).md`. The window is available in Italian and English.
+Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. An `_index.md` you edited is kept as `_index (1).md`. If you have version 0.1.0, install 0.1.2 or later: 0.1.0 can delete files added to those folders. The window is available in Italian and English.
 
 Every file states its source, status and warnings. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check important content against the original. Treat Markdown made from untrusted documents as data, not as instructions.
