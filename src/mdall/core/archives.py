@@ -7,7 +7,7 @@ import re
 import tarfile
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO
 
@@ -36,11 +36,26 @@ def safe_name(name: str) -> str | None:
     return "/".join(f"_{p}" if _RESERVED.match(p) else p for p in clean)
 
 
-def members(path: Path) -> Iterator[tuple[str, int, int, object]]:
+def _seek_in_steps(f: IO[bytes], check: Callable[[], None]) -> None:
+    """Call `check` during long jumps forward: in a compressed TAR they decompress all that they pass."""
+    seek = f.seek
+
+    def stepped(position: int, whence: int = 0) -> int:
+        while whence == 0 and position - (here := f.tell()) > _CHUNK:
+            check()
+            if seek(here + _CHUNK) <= here:  # the file ends before
+                break
+        return seek(position, whence)
+
+    f.seek = stepped
+
+
+def members(path: Path, check: Callable[[], None] = lambda: None) -> Iterator[tuple[str, int, int, object]]:
     """Yield (name, size, packed size, opener) for each regular file."""
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as z:
             for info in z.infolist():
+                check()
                 if info.is_dir():
                     continue
                 if info.flag_bits & 1:
@@ -49,7 +64,9 @@ def members(path: Path) -> Iterator[tuple[str, int, int, object]]:
     else:
         try:
             with tarfile.open(path) as t:
+                _seek_in_steps(t.fileobj, check)
                 for info in t:
+                    check()
                     if info.isfile():
                         # Old programs write names in the Windows code page, not in UTF-8.
                         name = decode(info.name.encode("utf-8", "surrogateescape"))[0]
@@ -58,10 +75,11 @@ def members(path: Path) -> Iterator[tuple[str, int, int, object]]:
             raise ConversionError("corrupt_file", f"The archive cannot be read: {e}") from e
 
 
-def _copy(source: IO[bytes], target: Path, limit: int) -> int:
+def _copy(source: IO[bytes], target: Path, limit: int, check: Callable[[], None] = lambda: None) -> int:
     done = 0
     with target.open("wb") as f:
         while chunk := source.read(_CHUNK):
+            check()
             done += len(chunk)
             if done > limit:  # the declared size was false
                 raise ConversionError("corrupt_file", "The archive expands to more than it declares")
@@ -69,14 +87,17 @@ def _copy(source: IO[bytes], target: Path, limit: int) -> int:
     return done
 
 
-def expand(job: Job, folder: Path) -> tuple[list[Job], list[Warn]]:
-    """Extract the files of an archive and return one job for each."""
+def expand(job: Job, folder: Path, check: Callable[[], None] = lambda: None) -> tuple[list[Job], list[Warn]]:
+    """Extract the files of an archive and return one job for each.
+
+    `check` is called all along and raises to stop. What it raises must not be an Exception,
+    or it could be taken for a damaged archive."""
     jobs: list[Job] = []
     warnings: list[Warn] = []
     taken: set[str] = set()
     total = 0
     try:
-        for name, size, packed, opener in members(job.source):
+        for name, size, packed, opener in members(job.source, check):
             safe = safe_name(name)
             if safe is None:
                 warnings.append(Warn("archive_member_skipped", f"Unsafe path in the archive: {name!r}"))
@@ -97,8 +118,9 @@ def expand(job: Job, folder: Path) -> tuple[list[Job], list[Warn]]:
             place.mkdir()
             target = place / safe.rsplit("/", 1)[-1][-80:]
             with opener() as source:
-                total += _copy(source, target, size)
+                total += _copy(source, target, size, check)
             jobs.append(Job(target, f"{job.rel}.contents/{safe}", f"{job.label}!/{safe}", job.depth + 1))
     except BROKEN as e:
         raise ConversionError("corrupt_file", f"The archive cannot be read: {e}") from e
+    check()  # the last read can take long too: do not queue anything then
     return jobs, warnings

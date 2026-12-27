@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import replace
@@ -111,6 +112,14 @@ def _inside(child: Job, archive: Job) -> Job:
     )
 
 
+class _Stop(BaseException):
+    """Cancelled or out of time in the main process. Not an Exception, so no library takes it for its own error."""
+
+    def __init__(self, outcome: Outcome) -> None:
+        super().__init__()
+        self.outcome = outcome
+
+
 class _Board:
     """The jobs to do. Loading the document parser takes seconds and mostly reads files, so when
     several workers do it together each one takes three times as long. One loads it at a time,
@@ -191,6 +200,22 @@ class Runner:
 
     def cancel(self) -> None:
         self._cancel.set()
+
+    def _timed_out(self, label: str, ext: str) -> Outcome:
+        message = f"Stopped after {self.options.timeout:.0f} seconds"
+        return Outcome(label, Status.FAILED, format=ext, error=message, error_code="timeout")
+
+    def _watch(self, label: str, ext: str) -> Callable[[], None]:
+        """For work in this process, which cannot be killed: a function that raises when it is time to stop."""
+        end = time.monotonic() + self.options.timeout
+
+        def check() -> None:
+            if self._cancel.is_set():
+                raise _Stop(Outcome(label, Status.CANCELLED, format=ext))
+            if time.monotonic() >= end:
+                raise _Stop(self._timed_out(label, ext))
+
+        return check
 
     def run(self, inputs: Iterable[Path], out: Path | None = None, on_event: Event | None = None) -> list[Outcome]:
         """Convert everything, next to the sources or in the folder `out`.
@@ -276,7 +301,7 @@ class Runner:
             key, ext = formats.detect(job.source, job.source.name)
             if key == "archive" and job.depth < MAX_DEPTH:
                 folder = Path(tempfile.mkdtemp(dir=tmp))
-                children, warnings = expand(job, folder)
+                children, warnings = expand(job, folder, self._watch(job.label, ext))
                 job = replace(job, warnings=(*job.warnings, *warnings))
                 for child in writer.assign([_inside(c, job) for c in children]):
                     emit("queued", child, None)
@@ -286,6 +311,8 @@ class Runner:
             source_hash = writer.sha256(job.source)
             mark = writer.fingerprint(job, self.options, source_hash, key == "media")
             state, header = writer.check_existing(job, mark, self.options.force)
+        except _Stop as e:
+            return e.outcome, worker
         except ConversionError as e:
             status = Status.UNSUPPORTED if e.unsupported else Status.FAILED
             return Outcome(job.label, status, error=str(e), error_code=e.code), worker
@@ -324,5 +351,4 @@ class Runner:
                 return Outcome(job.label, Status.CANCELLED, format=ext), None
             if waited >= self.options.timeout:
                 worker.kill()
-                message = f"Stopped after {self.options.timeout:.0f} seconds"
-                return Outcome(job.label, Status.FAILED, format=ext, error=message, error_code="timeout"), None
+                return self._timed_out(job.label, ext), None
