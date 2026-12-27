@@ -3,21 +3,35 @@ body { font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif; background
 .body--dark { color-scheme: dark; }
 /* The light theme colours are too dark to read as text on a dark background. Quasar's own rules
    cannot be overridden from here, but they read these variables from the element. */
-.body--dark :is(.q-btn--flat, .q-btn--outline, .q-badge--outline, .q-chip--outline, .q-toggle__inner) {
-  --q-primary: #74d1a8; --q-positive: #74d1a8; --q-secondary: #9dbbe8; --q-warning: #f0b454; --q-negative: #ff9a8d;
+.body--dark :is(.q-btn--flat, .q-btn--outline, .q-badge--outline, .q-chip--outline, .q-toggle__inner, .warning) {
+  --q-primary: #74d1a8; --q-positive: #74d1a8; --q-secondary: #9dbbe8; --q-warning: #f0b454; --q-negative: #ff9a8d; --q-neutral: #a3ada6;
 }
 .nicegui-content { padding: 0; }
 .shell { display: grid; grid-template-columns: 360px minmax(0, 1fr); height: 100vh; width: 100%; }
-.side { background: #fff; border-right: 1px solid #dde0da; padding: 22px; gap: 14px; overflow-y: auto; height: 100vh; flex-wrap: nowrap; }
+.side { background: #fff; border-right: 1px solid #dde0da; padding: 22px 22px 0; gap: 16px; overflow-y: auto; height: 100vh; flex-wrap: nowrap; }
 .body--dark .side { background: #1e2220; border-color: #333a36; }
 .main { padding: 22px 26px; gap: 12px; height: 100vh; min-width: 0; flex-wrap: nowrap; }
 .brand { font-size: 26px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
 .quiet { color: #5a635d; font-size: 13px; line-height: 1.4; }
 .body--dark .quiet { color: #a3ada6; }
 .drop { border: 1.5px dashed #9aa79f; border-radius: 8px; padding: 20px 14px; width: 100%; align-items: center; text-align: center; gap: 6px; }
+.warning { color: var(--q-warning); font-size: 13px; line-height: 1.4; }
+.language .q-btn { min-width: 32px; min-height: 28px; }
+/* Convert stays in sight when the list or a small window makes the column scroll. */
+.action { gap: 8px; position: sticky; bottom: 0; z-index: 1; width: 100%; padding: 6px 0 22px; background: inherit; }
+.filters { gap: 8px; }
+.filters .q-chip { margin: 0; border-radius: 6px; }
+.filters .q-chip:not(.q-chip--outline) { color: #fff; }
 .path { overflow-wrap: anywhere; font-size: 13px; }
-.results .q-table tbody tr { cursor: pointer; }
-.results th { font-weight: 600; }
-.results td { white-space: normal; vertical-align: top; }
+.results .q-table tbody tr { cursor: default; }
+.results .q-table tbody tr:has(.file) { cursor: pointer; }
+.results .q-table thead tr { height: 38px; }
+.results .q-table th { position: sticky; top: 0; z-index: 1; height: 38px; font-weight: 600; background: #fff; }
+.body--dark .results .q-table th { background: var(--q-dark); }
+.results .q-table td { height: 38px; padding-block: 8px; white-space: normal; overflow-wrap: anywhere; }
+.file { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.file .name { text-decoration: underline; text-decoration-color: #9aa79f; text-underline-offset: 3px; }
+.file:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 2px; }
 .md-source { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-@media (max-width: 820px) { .shell { grid-template-columns: 1fr; height: auto; } .side, .main { height: auto; } }
+@media (max-width: 1000px) { .shell { grid-template-columns: 300px minmax(0, 1fr); } .main { padding: 22px 16px; } }
+@media (max-width: 700px) { .shell { grid-template-columns: 1fr; height: auto; } .side, .main { height: auto; } }
