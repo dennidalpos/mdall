@@ -20,6 +20,7 @@ USELESS = 35  # below this it is noise from a picture without text
 LARGEST = 10_000  # pixels: larger images are reduced
 ENLARGED = 6000  # pixels: larger images are not enlarged
 GAP = "[?]"  # stands for words that could not be read
+MISSED = "<!-- ocr: words missed at first, out of order -->"  # what follows is not in its place in the text
 # A good mean can hide an area read badly. The two limits forgive odd words, logos and stamps.
 BAD_SHARE = 0.15  # of the characters, in lines below CLEAR
 BAD_CHARS = 40  # about a line of text
@@ -73,11 +74,11 @@ def _patchy(languages: str) -> bool:
     return bad >= BAD_CHARS and bad > total * BAD_SHARE
 
 
-def _skipped(image: Image.Image, languages: str, dpi: int) -> bool:
-    """Whether there is more text in the image just read by `_read`, once the words it found are erased."""
+def _skipped(image: Image.Image, languages: str, dpi: int) -> str:
+    """The text left in the image just read by `_read` once the words it found are erased, or "" if it is little."""
     import tesserocr
 
-    word = tesserocr.RIL.WORD
+    word, line = tesserocr.RIL.WORD, tesserocr.RIL.TEXTLINE
     step = 2 if max(image.size) > HALVED else 1
     rest = image.reduce(step)
     draw = ImageDraw.Draw(rest)
@@ -94,9 +95,19 @@ def _skipped(image: Image.Image, languages: str, dpi: int) -> bool:
         engine.SetSourceResolution(max(dpi // step, 70))
         engine.Recognize()
         # Short or doubtful words are often pieces of pictures.
-        sure = (text for item, text in _found(languages, word) if item.Confidence(word) >= LOW)
-        sizes = (len(re.findall(r"[^\W\d_]", text)) for text in sure)
-        return sum(size for size in sizes if size >= 3) >= BAD_CHARS
+        letters = 0
+        lines = []
+        for _, found in itertools.groupby(_found(languages, word), lambda pair: pair[0].BoundingBox(line)):
+            words = [(text.strip(), item.Confidence(word) >= LOW) for item, text in found]
+            sure = [text for text, good in words if good]
+            sizes = (len(re.findall(r"[^\W\d_]", text)) for text in sure)
+            letters += sum(size for size in sizes if size >= 3)
+            if any(len(re.findall(r"[^\W_]", text)) >= 3 for text in sure):
+                # Beside a real word a short one counts too, as in "Step 2". Other signs are mostly edges of boxes.
+                kept = (text if good else GAP for text, good in words if re.search(r"[^\W_]|[%€$£&+]", text))
+                lines.append(re.sub(r"\[\?\]( \[\?\])+", GAP, " ".join(kept)))
+        # As a list, unrelated words stay apart and nothing in them can go on after the block, or hide what follows.
+        return "\n".join(f"- {text}" for text in lines).replace("<!--", "<! --") if letters >= BAD_CHARS else ""
     finally:
         engine.SetPageSegMode(tesserocr.PSM.AUTO)
         engine.SetVariable("thresholding_method", "0")
@@ -133,7 +144,10 @@ def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
 
 
 def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, int, str]:
-    """Return (text, confidence 0-100, what is wrong with a part of the text, or "")."""
+    """Return (text, confidence 0-100, what is wrong with a part of the text, or "").
+
+    Words found only by a second look are at the end of the text, after MISSED.
+    """
     if image.mode in ("RGBA", "LA", "P"):
         image = image.convert("RGBA")
         image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
@@ -152,8 +166,9 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
         # The text stays whole: with a good mean, even the doubtful lines are often right.
         if _patchy(options.languages):
             return text, confidence, "parts of the image were read badly"
-        if _skipped(image, options.languages, dpi):
-            return text, confidence, "some text of the image was skipped"
+        if skipped := _skipped(image, options.languages, dpi):
+            doubt = "some text was skipped at first, its words were added at the end, out of order"
+            return f"{text}\n\n{MISSED}\n\n{skipped}", confidence, doubt
         return text, confidence, ""
     upright = image
     for angle in (90, 270, 180):

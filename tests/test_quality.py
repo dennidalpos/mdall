@@ -6,6 +6,8 @@ import docx
 import pytest
 from conftest import convert
 from PIL import Image, ImageDraw, ImageFont
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas
 from samples import scan_image
 
 from mdall.converters import ocr
@@ -113,16 +115,88 @@ def pale(image: Image.Image, lines: list[str]) -> Image.Image:
     return image
 
 
-def test_skipped_text_is_reported(tmp_path):
+HEADINGS = ["Preparazione del reparto spedizioni", "Controllo delle etichette", "Chiusura del turno serale"]
+
+
+def test_skipped_text_is_added_at_the_end_and_reported(tmp_path):
     (tmp_path / "in").mkdir()
-    headings = ["Preparazione del reparto spedizioni", "Controllo delle etichette", "Chiusura del turno serale"]
-    image = pale(page(0), headings)
+    image = pale(page(0), HEADINGS)
     image.save(tmp_path / "in" / "pale.png")
     text, confidence, doubt = ocr.recognize(image, Options())
-    assert confidence >= ocr.LOW and "etichette" not in text and "skipped" in doubt
-    # The second look leaves the engine as it was.
-    assert ocr._read(image, Options().languages, 200) == (text, confidence)
-    assert "ocr_low_confidence" in convert(tmp_path / "in").codes("pale.png")
+    main, mark, missed = text.partition(f"\n\n{ocr.MISSED}\n\n")
+    assert confidence >= ocr.LOW and "etichette" not in main and "skipped" in doubt and "at the end, out of order" in doubt
+    assert mark and missed.split("\n") == [f"- {line}" for line in HEADINGS]
+    # The second look leaves the engine as it was, and changes neither the main text nor its confidence.
+    assert ocr._read(image, Options().languages, 200) == (main, confidence)
+    done = convert(tmp_path / "in")
+    assert "ocr_low_confidence" in done.codes("pale.png")
+    assert done.text("pale.png").endswith(f"\n\n<!-- ocr: confidence {confidence}% -->\n\n{text}\n")
+
+
+def test_nothing_is_added_when_nothing_was_skipped():
+    text, confidence, doubt = ocr.recognize(page(0), Options())
+    assert not doubt and (text, confidence) == ocr._read(page(0), Options().languages, 200)
+
+
+def test_skipped_text_of_a_scanned_pdf(tmp_path):
+    (tmp_path / "in").mkdir()
+    lines = [
+        "Il magazzino consegna la merce ordinata entro cinque giorni",
+        "La fattura riepiloga quantita prezzi e sconti del mese",
+    ]
+    image = Image.new("L", (1650, 2300), 255)
+    for row, line in enumerate(lines):
+        ImageDraw.Draw(image).text((150, 150 + row * 70), line, font=ImageFont.truetype("arial.ttf", 33), fill=0)
+    pale(image, HEADINGS)
+    for name, layer in ("scan.pdf", []), ("layer.pdf", lines):
+        c = canvas.Canvas(str(tmp_path / "in" / name), pagesize=(595, 842))
+        for row, line in enumerate(layer):  # visible text, under the picture
+            c.drawString(60, 760 - row * 25, line)
+        c.drawImage(ImageReader(image), 0, 0, 595, 842)
+        c.showPage()
+        c.drawString(60, 760, "Seconda pagina digitale con testo normale")
+        c.save()
+    done = convert(tmp_path / "in")
+    text = done.text("scan.pdf")
+    assert "ocr_low_confidence" in done.codes("scan.pdf")
+    # At the end of its page, before the next one.
+    block = text.partition(f"\n\n{ocr.MISSED}\n\n")[2].partition("\n\n<!-- page: 2 -->\n\n")[0]
+    assert block.split("\n") == [f"- {line}" for line in HEADINGS]
+    # The page already has its main text: the words added must not make it be written twice.
+    assert "ocr_used" not in done.codes("layer.pdf") and done.text("layer.pdf").count("magazzino") == 1
+
+
+def test_which_skipped_words_are_added(monkeypatch):
+    class Item:
+        def __init__(self, row, confidence):
+            self.row, self.confidence = row, confidence
+
+        def BoundingBox(self, _):
+            return 0, self.row, 9, self.row + 1
+
+        def Confidence(self, _):
+            return self.confidence
+
+    rows = [
+        [("Montaggio", 95), ("del", 95), ("supporto", 95), ("superiore", 95), ("|", 95)],
+        [("Fase", 95), ("2", 95), ("sconto", 95), ("10", 95), ("%", 95)],
+        [("Pressione", 95), ("88", 40), ("xx", 20), ("bar", 95), ("--", 20)],
+        [("7", 95), ("ab", 95)],  # scraps
+        [("1250", 95)],
+        [("Dubbia", 69)],
+        [("<!--", 95), ("<!--page:", 95), ("9", 95), ("-->", 95)],
+        [("```testo", 95)],
+    ]
+    looks = iter([[], [(Item(y, sure), text) for y, row in enumerate(rows) for text, sure in row]])
+    monkeypatch.setattr(ocr, "_found", lambda *_: iter(next(looks)))
+    assert ocr._skipped(Image.new("L", (200, 200), 255), Options().languages, 200).split("\n") == [
+        "- Montaggio del supporto superiore",
+        "- Fase 2 sconto 10 %",
+        "- Pressione [?] bar",
+        "- 1250",
+        "- <! --page: 9",
+        "- ```testo",
+    ]
 
 
 def test_pictures_and_logos_are_not_skipped_text():

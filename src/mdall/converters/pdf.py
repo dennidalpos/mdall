@@ -193,7 +193,9 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
                     unread.append(number)
             elif not blank:
                 read, confidence, doubt = ocr.recognize(image, options, round(scale * 72))
-                if read and (broken or _coverage(words(read), text) < 0.8):
+                # The words out of order do not count: only the main text tells if the page was already read.
+                main = read.partition(ocr.MISSED)[0]
+                if read and (broken or _coverage(words(main), text) < 0.8):
                     ocr.note(result, f"page {number}", confidence, doubt)
                     body = f"{'' if broken else body}\n\n<!-- ocr: confidence {confidence}% -->\n\n{read}".strip()
                 elif not read and letters < 20:
