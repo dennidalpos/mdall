@@ -439,17 +439,20 @@ def beside(*sources: Path) -> list[tuple[str, str]]:
     return [found[source.parent] for source in sources]
 
 
-def written_before(source: Path, name: str, text: str, by: Path | None = None) -> Path:
-    """A Markdown file with a picture that an earlier version wrote for a document that had a namesake in the run."""
-    (job,) = plan([source], None)
+def written_before(source: Path, name: str, text: str, label: str = "", out: Path | None = None) -> Path:
+    """A Markdown file with a picture as an earlier version wrote it, for a document that had a namesake in the run."""
+    label = label or f"{tagged(source)}.txt"
+    (job,) = plan([source], out)
     result = Result(f"{text}\n\n![](mdall-asset:i.png)", "test", assets={"i.png": text.encode()})
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(writer, "_drop_old_name", lambda job: None)  # those versions did not know the other as theirs
-        path, _ = writer.write(replace(job, target=job.folder / name), result, "txt", "0", "0")
-    old = path.read_text("utf-8").replace(f"source: {source.name}\n", f"source: {tagged(by or source)}.txt\n", 1)
+        patch.setattr(writer, "_drop_old_name", lambda *_: None)  # those versions did not know the other as theirs
+        path, _ = writer.write(replace(job, target=job.folder / name), result, "txt", writer.sha256(source), "0")
+    old = path.read_text("utf-8").replace(f"source: {source.name}\n", f"source: {label}\n", 1)
     path.write_text(writer._HASH_LINE.sub(f"output_sha256: {writer._seal(old)}", old, count=1), "utf-8", newline="\n")
     header, untouched = writer.read_header(path)
-    assert untouched and header["source"] == f"{tagged(by or source)}.txt"
+    assert untouched and header["source"] == label
+    if out:
+        without_folder(path)
     return path
 
 
@@ -535,7 +538,7 @@ def test_edited_file_of_a_namesake_is_kept(pair):
 
 def test_file_with_the_tag_of_another_folder_is_kept(pair):
     a, b, _ = pair
-    written_before(b, "report.md", "vecchio", by=a)
+    written_before(b, "report.md", "vecchio", label=f"{tagged(a)}.txt")
     before = content(b.parent)
     assert beside(b) == [("report.txt.md", "ok")]
     assert before.items() <= content(b.parent).items()
@@ -587,15 +590,200 @@ def test_same_name_with_other_capitals(tmp_path):
     assert send(out, *first, *second) == [(name, "skipped") for name, _ in done]
 
 
-@pytest.mark.parametrize(("taker", "wanted", "namesake"), [("f.xml.html", "f.xml", "f.html"), ("r.txt.log", "r.txt", "r.csv")])
+@pytest.mark.parametrize(("taker", "wanted", "namesake"), [("f.2024.html", "f.2024", "f.html"), ("r.v2.log", "r.v2", "r.csv")])
 def test_long_name_taken_by_a_document_with_another_name(tmp_path, taker, wanted, namesake):
     out = (tmp_path / "out").resolve()
     other = document(tmp_path / "B", taker, "altro").resolve()
     mine = [document(tmp_path / "A", name, name).resolve() for name in (wanted, namesake)]
     assert send(out, other) == [(f"{wanted}.md", "ok")]
     done = send(out, *mine)
-    assert done == [(f"{tagged(mine[0])}{mine[0].suffix}.md", "ok"), (f"{namesake}.md", "ok")]
+    assert done == [(f"{tagged(mine[0])}.md", "ok"), (f"{namesake.partition('.')[0]}.md", "ok")]
     assert send(out, other, *mine) == [(f"{wanted}.md", "skipped"), *((name, "skipped") for name, _ in done)]
+
+
+NAMES = {
+    "report.txt.log": "report.txt.log.md",
+    "report.TXT.log": "report.TXT.log.md",
+    "backup.sql.zip": "backup.sql.zip.md",
+    "note.txt.tar.gz": "note.txt.tar.gz.md",
+    "dati.tar.gz.txt": "dati.tar.gz.txt.md",
+    "dati.tar.gz": "dati.md",
+    "verbale.2024.pdf": "verbale.2024.md",
+    "a.b.txt": "a.b.md",
+    "log.txt": "log.md",  # the name before the extension is not an extension
+    ".txt.log": ".txt.md",
+}
+
+
+@pytest.mark.parametrize("apart", [False, True])
+@pytest.mark.parametrize("name", NAMES)
+def test_name_with_two_extensions_is_long_from_the_start(pair, tmp_path, name, apart):
+    out = pair[2] if apart else None
+    first, second = (document(tmp_path / folder, name, folder).resolve() for folder in ("Neri", "Rossi"))
+    assert [plan([source], out)[0].target.name for source in (first, second)] == [NAMES[name]] * 2
+    if apart:  # the one that gets a tag follows the rule too
+        target = plan([first, second], out)[1].target.name
+        assert tagged(second) in target and (target == f"{tagged(second)}{second.suffix}.md") == (NAMES[name] == f"{name}.md")
+
+
+def test_two_extensions_in_an_archive(tmp_path):
+    with zipfile.ZipFile(tmp_path / "x.zip", "w") as z:
+        z.writestr("report.txt.log", "dentro")
+    convert(tmp_path)
+    assert [p.name for p in (tmp_path / "x.zip.contents").iterdir()] == ["report.txt.log.md"]
+
+
+@pytest.fixture(params=[False, True], ids=["beside", "apart"])
+def logs(request, pair):
+    """report.txt.log, report.txt and report.csv, and the folder of the Markdown files, chosen or not."""
+    folder = pair[0].parent
+    sources = [document(folder, f"report.{end}", f"testo {end}").resolve() for end in ("txt.log", "txt", "csv")]
+    return sources, pair[2] if request.param else None, pair[2] if request.param else folder
+
+
+def test_the_text_of_a_document_that_is_gone_stays(logs):
+    (log, *others), out, there = logs
+    for other in others:
+        other.unlink()
+    Runner(Options(), workers=2).run([log], out)
+    log.unlink()
+    for other in others:
+        document(other.parent, other.name, f"testo {other.name.removeprefix('report.')}")
+    assert {str(o.status) for o in Runner(Options(), workers=2).run(others, out)} == {"ok"}
+    for end in ("txt.log", "txt", "csv"):
+        assert f"testo {end}" in bodies(there)[f"report.{end}.md"]
+
+
+def test_old_name_of_two_extensions_is_replaced(logs):
+    (log, *others), out, there = logs
+    old = written_before(log, "report.txt.md", "vecchio", log.name, out)
+    # All together: report.txt waits until its name is free.
+    assert {str(o.status) for o in Runner(Options(), workers=4).run([*others, log], out)} == {"ok"}
+    assert bodies(there).keys() - {"_index.md"} == {"report.txt.log.md", "report.txt.md", "report.csv.md"}
+    assert bodies(there)["report.txt.md"] == "testo txt" and not writer.assets_of(old).exists()
+    assert {str(o.status) for o in Runner(Options(), workers=4).run([*others, log], out)} == {"skipped"}
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("edited", [False, True])
+def test_old_name_of_two_extensions_is_not_taken_by_another_document(logs, edited, force):
+    (log, *others), out, there = logs
+    old = written_before(log, "report.txt.md", "vecchio", log.name, out)
+    if edited:
+        old.write_text(old.read_text("utf-8") + "mia nota", "utf-8")
+    before = old.read_bytes()
+    log.unlink()
+    done = {o.source: str(o.status) for o in Runner(Options(force=force), workers=2).run(others, out)}
+    assert done == {"report.txt": "conflict", "report.csv": "ok"}
+    # Also when it appears during the conversion.
+    (job,) = plan(others[:1], out)
+    with pytest.raises(ConversionError, match="another document"):
+        writer.write(job, Result("nuovo", "test"), "txt", "0", "0", force)
+    assert old.read_bytes() == before and writer.assets_of(old).exists()
+    # Its own document is back: the old file goes away, if the user did not write in it.
+    document(log.parent, log.name, "testo txt.log")
+    Runner(Options(), workers=2).run([log], out)
+    assert "testo txt.log" in bodies(there)["report.txt.log.md"] and old.exists() == edited
+
+
+def test_old_file_of_another_folder_is_kept(pair):
+    a, b, out = (source.with_name("report.txt.log") for source in pair)
+    out = pair[2]
+    a.write_text("testo a", "utf-8")
+    b.write_text("testo b", "utf-8")
+    written_before(a, "report.txt.md", "testo a", a.name, out)  # its header does not say the folder
+    pair[0].unlink()
+    csv = document(b.parent, "report.csv", "x").resolve()
+    assert send(out, b, pair[1], csv) == [("report.txt.log.md", "ok"), ("report.txt.md", "conflict"), ("report.csv.md", "ok")]
+    assert "testo a" in bodies(out)["report.txt.md"]
+    # Its own document replaces it, also with a tag, and the name is free.
+    assert send(out, a) == [(f"report.txt-{tagged(a)[-6:]}.log.md", "ok")]
+    assert send(out, b, pair[1]) == [("report.txt.log.md", "skipped"), ("report.txt.md", "ok")]
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+def test_long_name_of_an_unknown_folder_is_not_overwritten(pair, sibling):
+    a, b = (source.with_name("report.txt.log") for source in pair[:2])
+    out = pair[2]
+    a.write_text("testo a", "utf-8")
+    b.write_text("testo b", "utf-8")
+    if not sibling:
+        pair[0].unlink()
+    with written_before(a, "report.txt.md", "testo a", a.name, out).open("a", encoding="utf-8") as f:
+        f.write("mia nota")
+    written_before(b, "report.txt.log.md", "testo b", b.name, out)
+    before = content(out)
+    assert send(out, a) == [(f"report.txt-{tagged(a)[-6:]}.log.md", "ok")]
+    assert before.items() <= content(out).items()
+    assert send(out, b, a)[0] == ("report.txt.log.md", "ok")
+    assert {state for _, state in send(out, b, a)} == {"skipped"}
+
+
+def test_old_name_that_could_not_be_removed_goes_in_the_next_run(logs, monkeypatch):
+    (log, *others), out, there = logs
+    old = written_before(log, "report.txt.md", "vecchio", log.name, out)
+    out_of = out or there
+
+    def run():
+        done = {}
+        for job in sorted(plan([*others, log], out), key=lambda job: bool(job.after)):
+            digest = writer.sha256(job.source)
+            state = writer.check_existing(job, digest, False)[0]
+            if state is None:
+                try:
+                    state = writer.write(job, Result("nuovo", "test"), "txt", digest, digest)[1]
+                except PermissionError:
+                    state = "failed"
+            done[job.target.relative_to(out_of).as_posix()] = str(state)
+        return done
+
+    def locked(*_):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer, "_drop_old_name", locked)
+        assert run()["report.txt.md"] == "conflict"
+    assert run() == {"report.txt.log.md": "ok", "report.txt.md": "ok", "report.csv.md": "skipped"}
+    assert set(run().values()) == {"skipped"}
+    # An old file that has to stay is not a reason to convert again.
+    (there / "report.txt.md").unlink()
+    with written_before(log, "report.txt.md", "vecchio", log.name, out).open("a", encoding="utf-8") as f:
+        f.write("mia nota")
+    assert run() == {"report.txt.log.md": "skipped", "report.txt.md": "conflict", "report.csv.md": "skipped"}
+    assert old.exists()
+
+
+@windows
+@pytest.mark.parametrize("label", ["Report.txt.log", "tag"])
+def test_old_name_with_other_capitals_is_replaced(pair, label):
+    b = pair[1]
+    log = document(b.parent, "Report.txt.log", "x").resolve()
+    label = f"Report.txt-{tagged(b)[-6:]}.log" if label == "tag" else label
+    old = written_before(log, "Report.txt.md", "vecchio", label)
+    log = log.rename(log.with_name("report.txt.log"))
+    document(b.parent, "report.csv", "x")
+    assert beside(log) == [("report.txt.log.md", "ok")]
+    assert beside(b) == [("report.txt.md", "ok")] and old.read_text("utf-8").endswith("secondo\n")
+
+
+def test_only_who_needs_the_name_waits(logs):
+    (log, *others), out, _ = logs
+    json_ = document(log.parent, "report.txt.json", "{}").resolve()
+    sources = [*others, json_, log]
+    assert not any(job.after for job in plan(sources, out))
+    written_before(log, "report.txt.md", "vecchio", log.name, out)
+    assert {job.source.name: job.after for job in plan(sources, out) if job.after} == {"report.txt": "report.txt.log"}
+
+
+def test_old_name_with_a_tag_is_not_taken_by_another_document(pair):
+    b = pair[1]
+    log = document(b.parent, "report.txt.log", "x").resolve()
+    old = written_before(log, "report.txt.md", "vecchio", f"report.txt-{tagged(b)[-6:]}.log")
+    document(b.parent, "report.csv", "x")
+    assert beside(b) == [("report.txt.md", "conflict")]
+    assert beside(log) == [("report.txt.log.md", "ok")]
+    assert not old.exists()
+    assert beside(b) == [("report.txt.md", "ok")]
 
 
 def test_name_without_extension_taken_by_another_folder(pair):
@@ -607,14 +795,15 @@ def test_name_without_extension_taken_by_another_folder(pair):
 
 
 def test_short_name_stays_when_another_folder_took_the_long_one(pair, tmp_path):
-    a, _, out = pair
-    send(out, a)
-    log = document(tmp_path / "Neri", "report.txt.log", "altro").resolve()
-    assert send(out, log) == [("report.txt.md", "ok")]
+    out = pair[2]
+    a = document(tmp_path / "Rossi", "report.2024", "primo").resolve()
+    assert send(out, a) == [("report.md", "ok")]
+    other = document(tmp_path / "Neri", "report.2024.txt", "altro").resolve()
+    assert send(out, other) == [("report.2024.md", "ok")]
     document(a.parent, "report.csv", "x")  # two new documents would both get the long name
     a.write_text("primo nuovo", "utf-8")
     assert send(out, a) == [("report.md", "ok")]
-    assert bodies(out) == {"report.md": "primo nuovo", "report.txt.md": "altro"}
+    assert bodies(out) == {"report.md": "primo nuovo", "report.2024.md": "altro"}
 
 
 @windows

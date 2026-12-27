@@ -50,7 +50,7 @@ progetto\
   offerta.pdf.md
 ```
 
-Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
+Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto, e nei file con due estensioni note: `report.txt.log` diventa sempre `report.txt.log.md`, perché `report.txt.md` può servire a `report.txt`. Se una versione fino alla 0.1.3 gli ha dato `report.txt.md`, quel file viene sostituito quando riconverti `report.txt.log` (in una cartella a parte, solo se nel frattempo `report.txt.log` non è cambiato). Fino ad allora `report.txt`, se ha bisogno di quel nome, risulta `conflict`. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
 Per rifare un documento usa `--force`, oppure cancella il `.md`. Se hai cancellato la cartella `.assets`, o una delle immagini del documento, basta rilanciare la conversione: viene rifatto, a meno che tu abbia modificato il `.md`.
 
@@ -66,7 +66,7 @@ mdall non cancella i tuoi file:
 
 Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi. Se hai modificato l'indice a mano, la tua versione resta come `_index (1).md`. Un `_index.md` che non è di mdall non viene toccato: in quel caso l'elenco non viene scritto, e `_index.md` compare tra i risultati come `conflict`.
 
-Nella cartella a parte possono stare documenti con lo stesso nome presi da cartelle diverse, anche in esecuzioni separate. Il primo `report.pdf` diventa `report.md`, il secondo prende un codice nel nome, per esempio `report-1a2b3c.md`, e lo conserva alle conversioni successive. Per riconoscerli, mdall scrive nel `.md` un codice della cartella di origine, mai il suo nome. Se sposti la cartella di origine, il documento conta come nuovo e ottiene un secondo `.md`. Senza codice sono solo i `.md` salvati accanto all'originale, che nessun altro documento sostituisce finché l'originale è lì, e quelli creati fino alla versione 0.1.3, che vengono aggiornati dal primo documento con lo stesso nome.
+Nella cartella a parte possono stare documenti con lo stesso nome presi da cartelle diverse, anche in esecuzioni separate. Il primo `report.pdf` diventa `report.md`, il secondo prende un codice nel nome, per esempio `report-1a2b3c.md`, e lo conserva alle conversioni successive. Per riconoscerli, mdall scrive nel `.md` un codice della cartella di origine, mai il suo nome. Se sposti la cartella di origine, il documento conta come nuovo e ottiene un secondo `.md`. Senza codice sono solo i `.md` salvati accanto all'originale, che nessun altro documento sostituisce finché l'originale è lì, e quelli creati fino alla versione 0.1.3, che vengono aggiornati dal primo documento con lo stesso nome. Fanno eccezione i nomi come `report.txt.log`: se il `.md` sembra di un altro documento resta com'è, e il nuovo prende il codice nel nome.
 
 Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
 
@@ -83,7 +83,7 @@ Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamen
 | `failed` | Non convertito: file danneggiato, protetto, cartella non leggibile o altro errore |
 | `unsupported` | Formato non supportato |
 | `skipped` | Già aggiornato |
-| `conflict` | Lasciato com'era: `.md` o `.assets` modificati o non di mdall, `_index.md` non di mdall, cartella `.mdall-` rimasta |
+| `conflict` | Lasciato com'era: `.md` o `.assets` modificati, non di mdall o di un altro documento, `_index.md` non di mdall, cartella `.mdall-` rimasta |
 
 ## Formati
 

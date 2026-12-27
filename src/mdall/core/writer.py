@@ -10,7 +10,7 @@ import shutil
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -32,6 +32,7 @@ FOLDER_ID = "source_folder_id"  # in the header, only in a chosen folder: tells 
 PICTURES = "pictures"  # in the header, only if any: how many this file has in the pictures folder
 _HASH_LINE = re.compile(r"^output_sha256: .*$", re.M)
 _SIDECARS = (".srt", ".vtt")
+_TAG = re.compile(r"-[0-9a-f]{6}(?=\.[^.]*$)")  # see _with_tag
 _STAGE = re.compile(r"\.mdall-[0-9a-f]{8}", re.I)  # the name of the folder where `write` prepares its files
 
 
@@ -66,6 +67,12 @@ def names(job: Job) -> tuple[Path, Path]:
 def base_of(name: str) -> str:
     extension = formats.extension_of(name)
     return name[: -len(extension) - 1] or name if extension else name
+
+
+def _always_long(name: str) -> bool:
+    """report.txt.log, also when it is alone: report.txt.md is for report.txt, which can need it later."""
+    base = base_of(name)
+    return base_of(base) != base and formats.extension_of(base) in formats.EXTENSIONS
 
 
 def assets_of(target: Path) -> Path:
@@ -263,6 +270,14 @@ def _from_elsewhere(path: Path, header: dict | None, job: Job) -> bool:
     return not (original.suffix.lower() == ".md" and is_ours(original))  # out/notes.md, made from notes.md
 
 
+def _has_old_name(path: Path, header: dict | None, job: Job) -> bool:
+    """The file is of another document, report.txt.log, which had the name report.txt.md until version 0.1.3.
+    Its text may have no other copy."""
+    source = _TAG.sub("", str((header or {}).get("source", "")).rsplit("/", 1)[-1])
+    old = _always_long(source) and f"{base_of(source)}.md".lower() == path.name.lower()
+    return old and source.lower() != job.name.lower()
+
+
 def _is_from_elsewhere(path: Path, job: Job) -> bool:
     return _from_elsewhere(path, read_header(path)[0], job)
 
@@ -274,10 +289,13 @@ def _whose(path: Path, job: Job) -> str:
     if header is None:
         return ""
     source, name = str(header.get("source", "")).rsplit("/", 1)[-1], job.name
-    if not job.apart and source == _with_tag(name, job):
+    # In a chosen folder Doc.txt and doc.txt can come from two folders, and want the same file. And an old file
+    # of Report.txt.log is still the one of report.txt.log, as for _has_old_name.
+    any_case = job.apart or _always_long(name)
+    tagged = _with_tag(name, job)
+    if not job.apart and (source == tagged or (any_case and source.lower() == tagged.lower())):
         source = name  # earlier versions wrote the tag also next to the source, see _tagged
-    # In a chosen folder Doc.txt and doc.txt can come from two folders, and want the same file.
-    if source != name and not (job.apart and source.lower() == name.lower()):
+    if source != name and not (any_case and source.lower() == name.lower()):
         return ""
     if _from_elsewhere(path, header, job):
         return "other"
@@ -292,7 +310,7 @@ def _tell_apart(jobs: list[Job]) -> list[Job]:
         return job.apart and any(_whose(path, job) == whose for path in names(job))
 
     def blocked(job: Job) -> bool:
-        """The long name, the last resort, belongs to a document with any name: report.txt.log can have report.txt.md."""
+        """The long name, the last resort, belongs to a document with any name: report.2024.txt can have report.2024.md."""
         short, full = names(job)
         return job.apart and _is_from_elsewhere(full, job) and _whose(short, job) != "unsure"
 
@@ -312,7 +330,7 @@ def assign(jobs: list[Job]) -> list[Job]:
     """Choose the names. report.pdf becomes report.md, next to report.docx it becomes report.pdf.md.
 
     The other files of the source folder count even if they are not converted now, so the
-    name does not depend on what else is in the run.
+    name does not depend on what else is in the run. report.txt.log always becomes report.txt.log.md.
     """
     jobs = _tell_apart(jobs)
     near: dict[Path, tuple[Counter[str], set[str]]] = {}
@@ -336,10 +354,13 @@ def assign(jobs: list[Job]) -> list[Job]:
 
     def choose(job: Job) -> Path:
         short, full = names(job)
+        if _always_long(job.source.name):  # not job.name, which can have a tag
+            return full
         key = str(short).lower()
-        base = base_of(job.source.name).lower()  # not job.name, which can have a tag
+        base = base_of(job.source.name).lower()
         bases, files = siblings(job.source.parent)
-        # The short name of report.txt.log is the long name of report.txt.
+        # The short name of makefile.txt is the only name of makefile, and that of report.2024.txt is the long
+        # name of report.2024.
         needed = short != full and (base in files or (job.home, key) in long_here)
         contested = (
             wanted[key] > 1
@@ -355,14 +376,26 @@ def assign(jobs: list[Job]) -> list[Job]:
             contested = whose != "own" and not (whose == "unsure" and _is_from_elsewhere(full, job))
         return full if contested else short
 
+    def doubtful(job: Job) -> bool:
+        """The long name of report.txt.log is of an unknown folder, probably another: earlier versions used it
+        only when the short name was in use, or when report.txt or another report.txt.* was there."""
+        short, full = names(job)
+        if not _always_long(job.source.name) or _whose(full, job) != "unsure" or _same_source(read_header(full)[0], job):
+            return False
+        base = base_of(job.source.name).lower()
+        bases, files = siblings(job.source.parent)
+        return _whose(short, job) == "unsure" or not (base in files or bases[base] > 1)
+
     result = []
     for job in jobs:
         target = choose(job)
-        if job.apart and target == names(job)[1] and _is_from_elsewhere(target, job):
+        if job.apart and target == names(job)[1] and (_is_from_elsewhere(target, job) or doubtful(job)):
             job = _tagged(job)
             target = choose(job)
         result.append(replace(job, target=target))
-    return result
+    # When report.txt.log still has report.txt.md, converting it frees that name.
+    freed = {path: job.rel for job in result if _always_long(job.source.name) for path in _old_files(job)}
+    return [replace(job, after=freed.get(job.target, "")) for job in result]
 
 
 def _seal(text: str) -> str:
@@ -409,26 +442,58 @@ def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dic
         # A folder with the name we need and no Markdown file is someone else's, unless its marker says otherwise.
         return (Status.CONFLICT if _in_the_way(assets_of(target), job.name) else None), {}
     header, untouched = read_header(target)
-    if header is None or _from_elsewhere(target, header, job):  # not even with force: that is for our own files
+    # Not even with force: that is for our own files.
+    if header is None or _from_elsewhere(target, header, job) or _has_old_name(target, header, job):
         return Status.CONFLICT, {}
     if force:
         return None, {}
     # Missing pictures are made again, but not at the price of an edited text.
     if header.get("fingerprint") == mark and not (untouched and _lacks_pictures(target, header)):
+        # The old file was in use when it had to go, or mdall was closed: do it again, as report.txt can need its name.
+        if untouched and _always_long(job.source.name) and any(_old_files(job, header.get("source_sha256", ""))):
+            return None, header
         return Status.SKIPPED, header
     return (None if untouched else Status.CONFLICT), header
 
 
-def _drop_old_name(job: Job) -> None:
+def _same_source(header: dict | None, job: Job, source_hash: str = "") -> bool:
+    try:
+        return (header or {}).get("source_sha256") == (source_hash or sha256(job.source))
+    except OSError:
+        return False
+
+
+def _old_files(job: Job, source_hash: str = "") -> Iterator[Path]:
+    """What was written for this document with a name it does not use any more, if it may go."""
+    always_long = _always_long(job.source.name)
+    places = [(path, job) for path in names(job)]
+    if always_long and job.apart and job.name != job.source.name:  # it had no tag yet
+        plain = replace(job, rel=job.rel[: -len(job.name)] + job.source.name)
+        places.append((names(plain)[0], plain))
+    for path, named in places:
+        if path in (job.target, long_path(job.source)):
+            continue
+        header, untouched = read_header(path)
+        whose = _whose(path, named)
+        # Of an unknown folder: another report.txt.log can have made it, so the content has to be the same.
+        mine = whose == "own" or (whose == "unsure" and always_long and _same_source(header, job, source_hash))
+        if not (mine and untouched):
+            continue
+        written = _TAG.sub("", str(header["source"]).rsplit("/", 1)[-1])
+        if written.lower() != named.name.lower():
+            written = named.name
+        assets = long_path(assets_of(path))
+        # The two go together: if the folder has to stay, its Markdown file stays too.
+        if os.path.lexists(assets) and not _may_go(assets, written, leaving=path):  # written: with its capitals
+            continue
+        yield path
+
+
+def _drop_old_name(job: Job, source_hash: str) -> None:
     """The same document may have been written with the other name, when it had no namesake."""
-    for path in names(job):
-        if path not in (job.target, long_path(job.source)) and _whose(path, job) == "own" and read_header(path)[1]:
-            assets = long_path(assets_of(path))
-            # The two go together: if the folder has to stay, its Markdown file stays too.
-            if os.path.lexists(assets) and not _may_go(assets, job.name, leaving=path):
-                continue
-            _patiently(path.unlink)
-            shutil.rmtree(assets, ignore_errors=True)
+    for path in list(_old_files(job, source_hash)):
+        _patiently(path.unlink)
+        shutil.rmtree(long_path(assets_of(path)), ignore_errors=True)
 
 
 def _check_again(job: Job, force: bool) -> None:
@@ -440,6 +505,8 @@ def _check_again(job: Job, force: bool) -> None:
         raise ConversionError("conflict", "The Markdown file is not from mdall, so it was kept")
     if _from_elsewhere(job.target, header, job):
         raise ConversionError("conflict", "The Markdown file is of a document from another folder, so it was kept")
+    if _has_old_name(job.target, header, job):
+        raise ConversionError("conflict", "The Markdown file is of another document, so it was kept")
     if not (untouched or force):
         raise ConversionError("conflict", "The Markdown file was edited during the conversion, so it was kept")
 
@@ -516,7 +583,7 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force
                     os.replace(old, assets)
         if done or not os.path.lexists(old):
             shutil.rmtree(stage, ignore_errors=True)
-    _drop_old_name(job)
+    _drop_old_name(job, source_hash)
     return target, status
 
 

@@ -129,14 +129,15 @@ class _Board:
     def __init__(self) -> None:
         self._changed = threading.Condition()
         self._jobs: deque[Job] = deque()
-        self._open = 0
+        self._open: list[str] = []  # the `rel` of the jobs that are not finished
         self._loading = False
 
-    def put(self, job: Job) -> None:
+    def put(self, jobs: list[Job]) -> None:
+        """Together, or one could be taken before the job it has to wait for is here."""
         with self._changed:
-            self._jobs.append(job)
-            self._open += 1
-            self._changed.notify()
+            self._jobs.extend(jobs)
+            self._open.extend(job.rel for job in jobs)
+            self._changed.notify_all()
 
     def take(self, warm: bool) -> tuple[Job, bool] | None:
         """Wait for a job. Returns (job, whether the parser must be loaded), or None at the end."""
@@ -144,7 +145,7 @@ class _Board:
             while self._open:
                 for i, job in enumerate(self._jobs):
                     loads = not warm and formats.EXTENSIONS.get(formats.extension_of(job.rel)) in ("document", "legacy")
-                    if loads and self._loading:
+                    if (loads and self._loading) or (job.after and job.after in self._open):
                         continue
                     del self._jobs[i]
                     self._loading = self._loading or loads
@@ -152,9 +153,9 @@ class _Board:
                 self._changed.wait(0.5)
             return None
 
-    def finish(self, loaded: bool) -> None:
+    def finish(self, job: Job, loaded: bool) -> None:
         with self._changed:
-            self._open -= 1
+            self._open.remove(job.rel)
             if loaded:
                 self._loading = False
             self._changed.notify_all()
@@ -232,7 +233,7 @@ class Runner:
         outcomes: dict[str, Outcome] = {}
         for job in jobs:
             emit("queued", job, None)
-            todo.put(job)
+        todo.put(jobs)
         errors: list[BaseException] = []
         with tempfile.TemporaryDirectory(prefix="mdall-", ignore_cleanup_errors=True) as tmp:
 
@@ -252,7 +253,7 @@ class Runner:
                         finally:
                             if worker and loads:
                                 worker.warm = True
-                            todo.finish(loads)
+                            todo.finish(job, loads)
                 except BaseException as e:
                     errors.append(e)
                     self._cancel.set()
@@ -304,9 +305,10 @@ class Runner:
                 folder = Path(tempfile.mkdtemp(dir=tmp))
                 children, warnings = expand(job, folder, self._watch(job.label, ext))
                 job = replace(job, warnings=(*job.warnings, *warnings))
-                for child in writer.assign([_inside(c, job) for c in children]):
+                children = writer.assign([_inside(c, job) for c in children])
+                for child in children:
                     emit("queued", child, None)
-                    todo.put(child)
+                todo.put(children)
             elif key == "archive":
                 job = replace(job, warnings=(Warn("archive_limit", f"Nested deeper than {MAX_DEPTH} archives, not opened"),))
             source_hash = writer.sha256(job.source)
@@ -327,7 +329,7 @@ class Runner:
             warnings = [str(w) for w in header.get("warnings") or []]
             return Outcome(job.label, state, target, str(header.get("title", "")), ext, warnings=warnings), worker
         if state is Status.CONFLICT:
-            message = "The Markdown file or its pictures folder was edited or not created by mdall, so it was kept"
+            message = "The Markdown file or its pictures folder was edited or does not come from this document, so it was kept"
             return Outcome(job.label, state, target, format=ext, error=message, error_code="conflict"), worker
 
         if worker and worker.jobs >= _JOBS_PER_WORKER:
