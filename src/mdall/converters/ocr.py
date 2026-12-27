@@ -5,9 +5,11 @@ from __future__ import annotations
 import functools
 import itertools
 import re
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 from ..core.models import ConversionError, Options, Result
 from ..core.resources import tessdata
@@ -21,6 +23,7 @@ GAP = "[?]"  # stands for words that could not be read
 # A good mean can hide an area read badly. The two limits forgive odd words, logos and stamps.
 BAD_SHARE = 0.15  # of the characters, in lines below CLEAR
 BAD_CHARS = 40  # about a line of text
+HALVED = 2500  # pixels: larger images are halved to look for skipped text, which is three times faster
 
 
 @functools.lru_cache(maxsize=2)
@@ -44,21 +47,59 @@ def _read(image: Image.Image, languages: str, dpi: int) -> tuple[str, int]:
     return text, engine.MeanTextConf() if text else 0
 
 
+def _found(languages: str, level: int) -> Iterator[tuple[Any, str]]:
+    """The lines or words of the last image read, with their text."""
+    import tesserocr
+
+    for item in tesserocr.iterate_level(_engine(languages).GetIterator(), level):
+        try:
+            text = item.GetUTF8Text(level)
+        except RuntimeError:  # a picture, not text
+            continue
+        yield item, text
+
+
 def _patchy(languages: str) -> bool:
     """Whether much of the text just read by `_read` is in lines that are probably wrong."""
     import tesserocr
 
     line = tesserocr.RIL.TEXTLINE
     total = bad = 0
-    for item in tesserocr.iterate_level(_engine(languages).GetIterator(), line):
-        try:
-            size = len("".join(item.GetUTF8Text(line).split()))
-        except RuntimeError:  # a picture, not text
-            continue
+    for item, text in _found(languages, line):
+        size = len("".join(text.split()))
         total += size
         if item.Confidence(line) < CLEAR:
             bad += size
     return bad >= BAD_CHARS and bad > total * BAD_SHARE
+
+
+def _skipped(image: Image.Image, languages: str, dpi: int) -> bool:
+    """Whether there is more text in the image just read by `_read`, once the words it found are erased."""
+    import tesserocr
+
+    word = tesserocr.RIL.WORD
+    step = 2 if max(image.size) > HALVED else 1
+    rest = image.reduce(step)
+    draw = ImageDraw.Draw(rest)
+    for item, text in _found(languages, word):
+        if re.search(r"\w", text):  # not the lines and boxes read as signs: they can hold skipped text
+            draw.rectangle([edge / step for edge in item.BoundingBox(word)], fill=255)
+    engine = _engine(languages)
+    engine.SetPageSegMode(tesserocr.PSM.SPARSE_TEXT)  # words anywhere, without a layout
+    # Black and white decided inch by inch: with one limit for the whole page, pale text next to black vanishes.
+    engine.SetVariable("thresholding_method", "1")
+    engine.SetVariable("thresholding_tile_size", "1")
+    try:
+        engine.SetImage(rest)
+        engine.SetSourceResolution(max(dpi // step, 70))
+        engine.Recognize()
+        # Short or doubtful words are often pieces of pictures.
+        sure = (text for item, text in _found(languages, word) if item.Confidence(word) >= LOW)
+        sizes = (len(re.findall(r"[^\W\d_]", text)) for text in sure)
+        return sum(size for size in sizes if size >= 3) >= BAD_CHARS
+    finally:
+        engine.SetPageSegMode(tesserocr.PSM.AUTO)
+        engine.SetVariable("thresholding_method", "0")
 
 
 def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
@@ -71,11 +112,8 @@ def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
     engine.SetSourceResolution(dpi)
     engine.Recognize()
     lines: list[list[tuple[str, float]]] = []
-    for item in tesserocr.iterate_level(engine.GetIterator(), word):
-        try:
-            text = item.GetUTF8Text(word).strip()
-        except RuntimeError:  # a picture, not text
-            continue
+    for item, text in _found(languages, word):
+        text = text.strip()
         if item.IsAtBeginningOf(line) or not lines:
             lines.append([])
         if text:
@@ -112,8 +150,11 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     text, confidence = _read(image, options.languages, dpi)
     if confidence >= LOW:
         # The text stays whole: with a good mean, even the doubtful lines are often right.
-        doubt = "parts of the image were read badly" if _patchy(options.languages) else ""
-        return text, confidence, doubt
+        if _patchy(options.languages):
+            return text, confidence, "parts of the image were read badly"
+        if _skipped(image, options.languages, dpi):
+            return text, confidence, "some text of the image was skipped"
+        return text, confidence, ""
     upright = image
     for angle in (90, 270, 180):
         turned = image.rotate(angle, expand=True)

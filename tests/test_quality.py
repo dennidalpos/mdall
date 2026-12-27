@@ -105,6 +105,42 @@ def test_a_badly_read_part_is_reported_and_the_text_kept(tmp_path):
     assert "ocr_low_confidence" in run.codes("patchy.png")
 
 
+def pale(image: Image.Image, lines: list[str]) -> Image.Image:
+    """Add headings in light gray, which vanish when the engine turns the page into black and white."""
+    font = ImageFont.truetype("arialbi.ttf", 38)
+    for row, line in enumerate(lines):
+        ImageDraw.Draw(image).text((150, 800 + row * 120), line, font=font, fill=190)
+    return image
+
+
+def test_skipped_text_is_reported(tmp_path):
+    (tmp_path / "in").mkdir()
+    headings = ["Preparazione del reparto spedizioni", "Controllo delle etichette", "Chiusura del turno serale"]
+    image = pale(page(0), headings)
+    image.save(tmp_path / "in" / "pale.png")
+    text, confidence, doubt = ocr.recognize(image, Options())
+    assert confidence >= ocr.LOW and "etichette" not in text and "skipped" in doubt
+    # The second look leaves the engine as it was.
+    assert ocr._read(image, Options().languages, 200) == (text, confidence)
+    assert "ocr_low_confidence" in convert(tmp_path / "in").codes("pale.png")
+
+
+def test_pictures_and_logos_are_not_skipped_text():
+    chance = random.Random(3)
+    image = page(0)
+    # A photo: soft shapes with grain. A logo: a word in a disc.
+    photo = Image.new("L", (90, 60))
+    photo.putdata([chance.randint(20, 235) for _ in range(90 * 60)])
+    photo = photo.resize((900, 600), Image.Resampling.BICUBIC)
+    grain = Image.effect_noise(photo.size, 60)
+    image.paste(Image.blend(photo, grain, 0.4), (150, 800))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((1200, 850, 1500, 1150), fill=60)
+    draw.text((1240, 970), "FERRAMENTA", font=ImageFont.truetype("arialbd.ttf", 32), fill=200)
+    text, confidence, doubt = ocr.recognize(image, Options())
+    assert "magazzino" in text and confidence >= ocr.LOW and not doubt
+
+
 def test_the_ocr_engine_does_not_write_in_the_terminal(capfd):
     # Scattered numbers make its image library complain about boxes outside the page.
     chance = random.Random(1)
