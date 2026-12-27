@@ -38,6 +38,13 @@ def _is_output(path: Path) -> bool:
     return path.suffix.lower() == ".md" and writer.is_ours(long_path(path))
 
 
+def _leftovers(here: Path, dirs: list[str], top: Path, prefix: str) -> list[tuple[Path, str]]:
+    """Take out of `dirs`, so that nothing in them is read, the folders that an interrupted run left."""
+    left = [here / d for d in dirs if writer.is_leftover(here / d)]
+    dirs[:] = [d for d in dirs if here / d not in left]
+    return [(folder, prefix + folder.relative_to(top).as_posix()) for folder in left]
+
+
 def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
     """Turn files and folders into jobs. Without `out` each Markdown file goes next to its source."""
     out = out.resolve() if out else None
@@ -51,6 +58,9 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
             continue
         if not item.is_dir():
             raise FileNotFoundError(str(item))
+        if writer.is_leftover(item):
+            found.append((item, item.name))
+            continue
         prefix = f"{item.name or item.drive.rstrip(':')}/" if len(folders) > 1 or len(inputs) > 1 else ""
 
         def unreadable(error: OSError, item: Path = item, prefix: str = prefix) -> None:
@@ -60,6 +70,7 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
 
         for base, dirs, files in os.walk(item, onerror=unreadable):
             here = Path(base)
+            found.extend(_leftovers(here, dirs, item, prefix))
             dirs[:] = sorted(d for d in dirs if d.lower() not in _IGNORED_DIRS and here / d != out and not _is_output(here / d))
             for name in sorted(files):
                 # Do not feed our own output back when it is mixed with the sources.
@@ -68,14 +79,24 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
                 # A Markdown file needs no Markdown file next to it.
                 if out or not name.lower().endswith((".md", ".markdown")):
                     found.append((here / name, prefix + (here / name).relative_to(item).as_posix()))
-    jobs, seen = [], set()
+    if out:  # it is not among the sources, but an earlier run may have left a folder in it
+        for base, dirs, _ in os.walk(out):
+            found.extend(_leftovers(Path(base), dirs, out, f"{out.name or out.drive.rstrip(':')}/"))
+            dirs[:] = [d for d in dirs if d.lower() not in _IGNORED_DIRS]
+    jobs, left, seen = [], [], set()
     for source, rel in found:
         if source in seen:
             continue
         seen.add(source)
         folder = (out / rel).parent if out else source.parent
-        jobs.append(Job(source, rel, rel, folder=folder, home=plain_path(source.parent), apart=out is not None))
-    return writer.assign(jobs)
+        job = Job(source, rel, rel, folder=folder, home=plain_path(source.parent), apart=out is not None)
+        if not writer.is_leftover(source):
+            jobs.append(job)
+            continue
+        if any(other.rel == rel for other in left):  # in a copy of a folder it has the same name: tell where
+            job = replace(job, rel=source.as_posix(), label=source.as_posix())
+        left.append(job)
+    return writer.assign(jobs) + left  # nothing is written for them, so they need no name
 
 
 def _inside(child: Job, archive: Job) -> Job:
@@ -242,6 +263,9 @@ class Runner:
         job = replace(job, source=long_path(job.source))
         if beside:
             job = replace(job, folder=job.source.parent)
+        if writer.is_leftover(job.source):
+            message = "Left by an interrupted run: it can hold files of yours, so check it and then delete it"
+            return Outcome(job.label, Status.CONFLICT, error=message, error_code="leftover_folder"), worker
         try:
             key, ext = formats.detect(job.source, job.source.name)
             if key == "archive" and job.depth < MAX_DEPTH:

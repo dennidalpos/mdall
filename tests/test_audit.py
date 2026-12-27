@@ -530,3 +530,118 @@ def test_archives_with_the_same_name_in_two_runs(tmp_path):
     assert want.items() <= notes().items()
     assert len(notes()) == 6
     assert not any(name in p.read_text("utf-8").split("\n---\n")[0] for p in out.rglob("*.md") for name in ("Verdi", "Neri"))
+
+
+def leftover(folder: Path, name: str = ".mdall-0a1b2c3d") -> Path:
+    """What a run killed in the middle of the swap leaves: the new text and the old pictures folder."""
+    document(folder / name / "old", "appunti.txt", "mio")
+    document(folder / name / "assets", "nuovo.txt", "immagine")
+    document(folder / name, "md", "testo")
+    return folder / name
+
+
+def snapshot(folder: Path) -> dict[str, bytes | None]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else None for p in folder.rglob("*")}
+
+
+def codes(done) -> dict[str, tuple[str, str | None]]:
+    return {name: (str(o.status), o.error_code) for name, o in done.outcomes.items()}
+
+
+LEFT = ("conflict", "leftover_folder")
+
+
+def test_folder_left_by_an_interrupted_run_is_not_converted(tmp_path):
+    left = [leftover(tmp_path), leftover(tmp_path / "sub" / "giù", ".mdall-ffffffff")]
+    document(tmp_path, "ok.txt", "x")
+    before = [snapshot(folder) for folder in left]
+    done = convert(tmp_path)
+    assert codes(done) == {".mdall-0a1b2c3d": LEFT, "sub/giù/.mdall-ffffffff": LEFT, "ok.txt": ("ok", None)}
+    assert done.outcomes[".mdall-0a1b2c3d"].output is None
+    assert [snapshot(folder) for folder in left] == before
+
+
+def test_left_folder_given_as_input(tmp_path):
+    left = leftover(tmp_path)
+    before = snapshot(left)
+    assert codes(convert(left)) == {".mdall-0a1b2c3d": LEFT}
+    assert codes(convert(left, tmp_path / "out")) == {".mdall-0a1b2c3d": LEFT}
+    assert snapshot(left) == before
+
+
+def test_left_folders_in_the_chosen_folder_are_reported(tmp_path):
+    source, out = tmp_path / "in", tmp_path / "out"
+    document(source, "a.txt", "x")
+    left = [leftover(source), leftover(out), leftover(out / "sub", ".mdall-ffffffff")]
+    before = [snapshot(folder) for folder in left]
+    done = convert(source, out)
+    assert codes(done) == {
+        ".mdall-0a1b2c3d": LEFT,
+        "out/.mdall-0a1b2c3d": LEFT,
+        "out/sub/.mdall-ffffffff": LEFT,
+        "a.txt": ("ok", None),
+    }
+    assert "out/sub/.mdall-ffffffff" in (out / "_index.md").read_text("utf-8")
+    assert [snapshot(folder) for folder in left] == before
+
+
+def test_left_folders_with_the_same_path_are_all_reported(tmp_path):
+    copies = [leftover(tmp_path / name / "docs").parent for name in ("x", "y")]
+    done = Runner(Options()).run(copies)
+    assert [o.error_code for o in done] == ["leftover_folder"] * 2
+    assert len({o.source for o in done}) == 2
+
+
+@pytest.mark.parametrize("out", [".", "md"])
+def test_left_folder_is_reported_once_when_input_and_output_overlap(tmp_path, out):
+    leftover(tmp_path / "md")
+    name = "md/.mdall-0a1b2c3d"
+    assert [(j.label, j.target) for j in plan([tmp_path], tmp_path / out)] == [(name, None)]
+
+
+def test_names_that_only_look_like_a_left_folder(tmp_path):
+    names = [".mdall", ".mdall-notes", ".mdall-0a1b2c3", ".mdall-0a1b2c3d4", ".mdall-0a1b2c3g", "x.mdall-0a1b2c3d"]
+    for name in names:
+        document(tmp_path / name, "a.txt", "x")
+    document(tmp_path, ".mdall-ffffffff", "a file, not a folder")
+    found = sorted(j.rel for j in plan([tmp_path], None))
+    assert found == sorted([".mdall-ffffffff", *(f"{name}/a.txt" for name in names)])
+    done = convert(tmp_path)
+    assert all(done.outcomes[f"{name}/a.txt"].status == "ok" for name in names)
+    assert done.outcomes[".mdall-ffffffff"].error_code != "leftover_folder"
+
+
+def test_left_folder_in_the_terminal(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from mdall.cli import app
+    from mdall.core import runner
+
+    def unwanted(*_):
+        raise AssertionError("a left folder needs no worker and no hash")
+
+    monkeypatch.setattr(runner, "_Worker", unwanted)
+    monkeypatch.setattr(writer, "sha256", unwanted)
+    leftover(tmp_path)
+    plain = CliRunner().invoke(app, ["convert", str(tmp_path)])
+    assert plain.exit_code == 3
+    assert plain.output.splitlines()[0].startswith("conflict    .mdall-0a1b2c3d  (Left by an interrupted run")
+    as_json = CliRunner().invoke(app, ["convert", str(tmp_path), "--json"])
+    assert as_json.exit_code == 3
+    (found,) = json.loads(as_json.output)["files"]
+    assert (found["source"], found["status"], found["error_code"]) == (".mdall-0a1b2c3d", "conflict", "leftover_folder")
+
+
+def test_left_folder_in_the_window(tmp_path, monkeypatch):
+    from mdall.gui.i18n import TEXTS
+
+    monkeypatch.setattr(gui, "settings_file", lambda: tmp_path / "settings.json")
+    leftover(tmp_path / "in" / "sub")
+    session = gui.Session()
+    session.add([str(tmp_path / "in")])
+    session.start()
+    session._thread.join(60)
+    session.refresh()
+    (row,) = session.rows.values()
+    assert (row["file"], row["status"], row["codes"]) == ("sub/.mdall-0a1b2c3d", "conflict", ["leftover_folder"])
+    assert all(TEXTS[language]["leftover_folder"] for language in ("it", "en"))

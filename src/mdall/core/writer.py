@@ -31,6 +31,7 @@ MARKER = "_mdall.json"  # in each pictures folder: the source name and the hash 
 FOLDER_ID = "source_folder_id"  # in the header, only in a chosen folder: tells apart documents with the same name
 _HASH_LINE = re.compile(r"^output_sha256: .*$", re.M)
 _SIDECARS = (".srt", ".vtt")
+_STAGE = re.compile(r"\.mdall-[0-9a-f]{8}", re.I)  # the name of the folder where `write` prepares its files
 
 
 def sha256(path: Path) -> str:
@@ -212,6 +213,11 @@ def _keep_added(old: Path, new: Path, stay: dict[str, str]) -> None:
             shutil.copytree(path, target, symlinks=True)
         else:
             shutil.copy2(path, target)
+
+
+def is_leftover(path: Path) -> bool:
+    """A folder in which `write` was preparing its files when mdall was stopped. It can hold files of the user."""
+    return _STAGE.fullmatch(path.name) is not None and long_path(path).is_dir()
 
 
 def is_ours(path: Path) -> bool:
