@@ -1,6 +1,7 @@
 """Files that once stopped a whole run, lost a result or were left out without a word."""
 
 import array
+import hashlib
 import io
 import json
 import os
@@ -8,13 +9,14 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from pathlib import Path
 
 import pytest
 from conftest import convert
 from PIL import Image, ImageDraw, ImageFont, TiffImagePlugin
 
-from mdall.core import Options, Runner
-from mdall.core.models import ConversionError
+from mdall.core import Options, Runner, writer
+from mdall.core.models import ConversionError, Result
 from mdall.core.resources import long_path, plain_path
 from mdall.core.runner import plan
 from mdall.gui import session as gui
@@ -200,8 +202,6 @@ def test_unknown_text_recognition_language(tmp_path):
 
 @windows
 def test_network_paths_are_shown_as_usual():
-    from pathlib import Path
-
     path = Path("\\\\server\\share") / ("a" * 250) / "x.md"
     assert str(long_path(path)).startswith("\\\\?\\UNC\\")
     assert plain_path(long_path(path)) == str(path)
@@ -213,3 +213,320 @@ def test_unknown_language_in_the_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(gui, "settings_file", lambda: file)
     session = gui.Session()
     assert session.language is None and session.ocr is False
+
+
+def document(folder: Path, name: str, text: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(text, "utf-8")
+    return folder / name
+
+
+def send(out: Path, *sources: Path, force: bool = False) -> list[tuple[str, str]]:
+    """One run towards `out`, without the worker processes. Returns the Markdown file and the status of each source."""
+    done = {}
+    for job in plan(sources, out):
+        digest = writer.sha256(job.source)
+        mark = writer.fingerprint(job, Options(), digest, False)
+        state = writer.check_existing(job, mark, force)[0]
+        if state is None:
+            state = writer.write(job, Result(job.source.read_text("utf-8"), "test"), "txt", digest, mark, force)[1]
+        done[job.source] = (job.target.relative_to(out).as_posix(), state.value)
+    return [done[source] for source in sources]
+
+
+def tagged(source: Path) -> str:
+    """The name for a document when one from another folder has the plain name."""
+    return f"{source.stem}-{hashlib.sha256(str(source.parent).encode()).hexdigest()[:6]}"
+
+
+def bodies(out: Path) -> dict[str, str]:
+    found = {p.relative_to(out).as_posix(): p.read_text("utf-8") for p in out.rglob("*.md") if p.name != writer.INDEX}
+    return {name: text.split("\n---\n\n", 1)[1].strip() for name, text in found.items()}
+
+
+def without_folder(path: Path) -> None:
+    """Make the file as earlier versions did."""
+    lines = path.read_text("utf-8").splitlines(keepends=True)
+    text = "".join(line for line in lines if not line.startswith("source_folder_id: "))
+    text = writer._HASH_LINE.sub(f"output_sha256: {writer._seal(text)}", text, count=1)
+    path.write_text(text, "utf-8", newline="\n")
+    header, untouched = writer.read_header(path)
+    assert untouched and "source_folder_id" not in header
+
+
+@pytest.fixture
+def pair(tmp_path):
+    """Two documents with the same name, and a folder for the results."""
+    first = document(tmp_path / "Bianchi", "report.txt", "primo")
+    second = document(tmp_path / "Verdi", "report.txt", "secondo")
+    return first.resolve(), second.resolve(), (tmp_path / "out").resolve()
+
+
+def test_same_name_from_two_folders_in_two_runs(pair):
+    a, b, out = pair
+    assert statuses(convert(a, out)) == {"report.txt": "ok"}
+    before = (out / "report.md").read_bytes()
+    other = f"{tagged(b)}.txt"
+    assert statuses(convert(b, out)) == {other: "ok"}
+    assert (out / "report.md").read_bytes() == before
+    assert bodies(out) == {"report.md": "primo", f"{tagged(b)}.md": "secondo"}
+    a.write_text("primo nuovo", "utf-8")
+    b.write_text("secondo nuovo", "utf-8")
+    assert statuses(convert(a, out)) == {"report.txt": "ok"}
+    assert statuses(convert(b, out)) == {other: "ok"}
+    assert statuses(convert(a, out)) == {"report.txt": "skipped"}
+    assert statuses(convert(b, out)) == {other: "skipped"}
+    assert bodies(out) == {"report.md": "primo nuovo", f"{tagged(b)}.md": "secondo nuovo"}
+    assert not any(name in p.read_text("utf-8") for p in out.iterdir() for name in ("Bianchi", "Verdi"))
+
+
+def test_names_are_the_same_together_or_apart(pair, tmp_path):
+    a, b, out = pair
+    c = document(tmp_path / "Neri", "report.txt", "terzo").resolve()
+    want = {"report.md": "primo", f"{tagged(b)}.md": "secondo", f"{tagged(c)}.md": "terzo"}
+    for source in (a, b, c):
+        send(out, source)
+    assert bodies(out) == want
+    assert {state for _, state in send(out, a, b, c)} == {"skipped"}
+    send(tmp_path / "together", a, b, c)
+    assert bodies(tmp_path / "together") == want
+
+
+def test_who_came_first_keeps_the_plain_name(pair):
+    a, b, out = pair
+    send(out, b)
+    assert send(out, a, b) == [(f"{tagged(a)}.md", "ok"), ("report.md", "skipped")]
+    assert bodies(out) == {f"{tagged(a)}.md": "primo", "report.md": "secondo"}
+
+
+def test_tagged_file_is_used_also_when_the_plain_name_is_free(pair):
+    a, b, out = pair
+    send(out, a)
+    send(out, b)
+    (out / "report.md").unlink()
+    b.write_text("secondo nuovo", "utf-8")
+    assert send(out, b) == [(f"{tagged(b)}.md", "ok")]
+    assert bodies(out) == {f"{tagged(b)}.md": "secondo nuovo"}
+
+
+def test_same_text_in_two_folders_gives_two_files(pair):
+    a, b, out = pair
+    b.write_text("primo", "utf-8")
+    assert send(out, a) + send(out, b) == [("report.md", "ok"), (f"{tagged(b)}.md", "ok")]
+
+
+def test_long_name_of_another_folder_is_kept(pair):
+    a, b, out = pair
+    document(a.parent, "report.csv", "x")
+    assert send(out, a) == [("report.txt.md", "ok")]
+    assert send(out, b) == [(f"{tagged(b)}.md", "ok")]
+    # Each keeps its file, also when a namesake comes in its folder.
+    other = document(b.parent, "report.csv", "x")
+    b.write_text("secondo nuovo", "utf-8")
+    assert send(out, b, other) == [(f"{tagged(b)}.md", "ok"), ("report.csv.md", "ok")]
+    assert bodies(out) == {"report.txt.md": "primo", f"{tagged(b)}.md": "secondo nuovo", "report.csv.md": "x"}
+
+
+def test_namesakes_in_subfolders(tmp_path):
+    out = tmp_path / "out"
+    for name in ("Bianchi", "Verdi"):
+        document(tmp_path / name / "sub", "report.txt", name)
+        convert(tmp_path / name, out)
+    second = (tmp_path / "Verdi" / "sub" / "report.txt").resolve()
+    assert bodies(out) == {"sub/report.md": "Bianchi", f"sub/{tagged(second)}.md": "Verdi"}
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_foreign_file_with_the_tagged_name_is_kept(pair, force):
+    a, b, out = pair
+    send(out, a)
+    (out / f"{tagged(b)}.md").write_text("mio", "utf-8")
+    assert send(out, b, force=force) == [(f"{tagged(b)}.txt.md", "ok")]
+    assert (out / f"{tagged(b)}.md").read_text("utf-8") == "mio"
+    (out / f"{tagged(b)}.txt.md").write_text("mio", "utf-8")
+    assert send(out, b, force=force) == [(f"{tagged(b)}.txt.md", "conflict")]
+    assert (out / f"{tagged(b)}.txt.md").read_text("utf-8") == "mio"
+
+
+def test_edited_files_of_both_are_kept(pair):
+    a, b, out = pair
+    names = [send(out, source)[0][0] for source in (a, b)]
+    assert names[0] != names[1]
+    for source, name in zip((a, b), names, strict=True):
+        with (out / name).open("a", encoding="utf-8") as f:
+            f.write("mia nota")
+        source.write_text("nuovo", "utf-8")
+        assert send(out, source) == [(name, "conflict")]
+    assert all(text.endswith("mia nota") for text in bodies(out).values())
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_document_of_another_folder_that_appears_while_converting_is_kept(pair, force):
+    a, b, out = pair
+    (job,) = plan([b], out)
+    send(out, a)
+    with pytest.raises(ConversionError, match="another folder"):
+        writer.write(job, Result("secondo", "test"), "txt", "0", "0", force)
+    assert writer.check_existing(job, "0", force)[0] == "conflict"
+    assert bodies(out) == {"report.md": "primo"}
+
+
+def test_files_of_earlier_versions_are_updated(pair):
+    a, b, out = pair
+    names = [name for name, _ in send(out, a, b)]
+    for name in names:
+        without_folder(out / name)
+    assert send(out, a, b) == [(name, "skipped") for name in names]
+    a.write_text("primo nuovo", "utf-8")
+    b.write_text("secondo nuovo", "utf-8")
+    assert send(out, b) + send(out, a) == [(names[1], "ok"), (names[0], "ok")]
+    assert bodies(out) == {names[0]: "primo nuovo", names[1]: "secondo nuovo"}
+    assert all("source_folder_id" in writer.read_header(out / name)[0] for name in names)
+
+
+def test_long_name_of_an_earlier_version_is_not_deleted(pair):
+    a, b, out = pair
+    document(a.parent, "report.csv", "x")
+    send(out, a)
+    without_folder(out / "report.txt.md")  # nobody can tell whose it is
+    send(out, b)
+    assert bodies(out) == {"report.txt.md": "primo", "report.md": "secondo"}
+
+
+def test_chosen_folder_that_holds_one_of_the_documents(pair):
+    a, b, _ = pair
+    assert send(a.parent, a) == [("report.md", "ok")]
+    assert send(a.parent, b) == [(f"{tagged(b)}.md", "ok")]
+    assert send(b.parent, a) == [("report.md", "ok")]
+    assert send(b.parent, b) == [(f"{tagged(b)}.md", "ok")]
+    assert {state for out in (a.parent, b.parent) for _, state in send(out, a, b)} == {"skipped"}
+    # Without a chosen folder, what came from elsewhere is kept too.
+    b.write_text("secondo nuovo", "utf-8")
+    assert plan([b], None)[0].target.name == "report.txt.md"
+    writer.write(plan([b], None)[0], Result("secondo nuovo", "test"), "txt", "0", "0")
+    assert bodies(b.parent) == {"report.md": "primo", f"{tagged(b)}.md": "secondo", "report.txt.md": "secondo nuovo"}
+
+
+def test_next_to_the_original_the_header_has_no_folder(tmp_path):
+    document(tmp_path, "a.txt", "x")
+    convert(tmp_path)
+    assert "source_folder" not in (tmp_path / "a.md").read_text("utf-8")
+
+
+def test_file_made_next_to_its_original_is_kept(pair):
+    a, b, _ = pair
+    convert(a)
+    before = (a.parent / "report.md").read_bytes()
+    for force in (False, True):
+        assert send(a.parent, b, force=force) == [(f"{tagged(b)}.md", "ok")]
+    assert (a.parent / "report.md").read_bytes() == before
+    assert statuses(convert(a)) == {"report.txt": "skipped"}
+    # The document itself can go on in the same file, now as in a chosen folder.
+    a.write_text("primo nuovo", "utf-8")
+    assert send(a.parent, a) == [("report.md", "ok")]
+    assert bodies(a.parent) == {"report.md": "primo nuovo", f"{tagged(b)}.md": "secondo"}
+
+
+def test_markdown_source_of_an_earlier_version_is_updated(tmp_path):
+    source, out = document(tmp_path / "in", "note.md", "note").resolve(), (tmp_path / "out").resolve()
+    send(out, source)
+    without_folder(out / "note.md")  # its source has the same name: it is not an original next to it
+    source.write_text("note nuove", "utf-8")
+    assert send(out, source) == [("note.md", "ok")]
+
+
+@windows
+def test_same_name_with_other_capitals(tmp_path):
+    out = (tmp_path / "out").resolve()
+    alone = [document(tmp_path / folder, name, folder).resolve() for folder, name in (("A", "DOC1.TXT"), ("B", "doc1.txt"))]
+    alone.append(document(tmp_path / "C", "Doc1.txt", "C").resolve())
+    names = [send(out, source)[0] for source in alone]
+    assert names == [("DOC1.md", "ok"), (f"{tagged(alone[1])}.md", "ok"), (f"{tagged(alone[2])}.md", "ok")]
+    assert send(out, *alone) == [(name, "skipped") for name, _ in names]
+    # The same with a namesake in each folder, which leads to the long names.
+    out = (tmp_path / "out2").resolve()
+    first = [alone[0], document(tmp_path / "A", "DOC1.csv", "x").resolve()]
+    second = [alone[1], document(tmp_path / "B", "doc1.csv", "x").resolve()]
+    done = send(out, *first) + send(out, *second)
+    assert done[:2] == [("DOC1.TXT.md", "ok"), ("DOC1.csv.md", "ok")]
+    assert done[2:] == [(f"{tagged(second[0])}.txt.md", "ok"), (f"{tagged(second[0])}.csv.md", "ok")]
+    assert send(out, *first, *second) == [(name, "skipped") for name, _ in done]
+
+
+@pytest.mark.parametrize(("taker", "wanted", "namesake"), [("f.xml.html", "f.xml", "f.html"), ("r.txt.log", "r.txt", "r.csv")])
+def test_long_name_taken_by_a_document_with_another_name(tmp_path, taker, wanted, namesake):
+    out = (tmp_path / "out").resolve()
+    other = document(tmp_path / "B", taker, "altro").resolve()
+    mine = [document(tmp_path / "A", name, name).resolve() for name in (wanted, namesake)]
+    assert send(out, other) == [(f"{wanted}.md", "ok")]
+    done = send(out, *mine)
+    assert done == [(f"{tagged(mine[0])}{mine[0].suffix}.md", "ok"), (f"{namesake}.md", "ok")]
+    assert send(out, other, *mine) == [(f"{wanted}.md", "skipped"), *((name, "skipped") for name, _ in done)]
+
+
+def test_name_without_extension_taken_by_another_folder(pair):
+    a, b, out = pair
+    send(out, a)
+    plain = document(b.parent, "report", "senza estensione").resolve()  # it has only one possible name
+    assert send(out, plain) == [(f"{tagged(plain)}.md", "ok")]
+    assert send(out, a, plain) == [("report.md", "skipped"), (f"{tagged(plain)}.md", "skipped")]
+
+
+def test_short_name_stays_when_another_folder_took_the_long_one(pair, tmp_path):
+    a, _, out = pair
+    send(out, a)
+    log = document(tmp_path / "Neri", "report.txt.log", "altro").resolve()
+    assert send(out, log) == [("report.txt.md", "ok")]
+    document(a.parent, "report.csv", "x")  # two new documents would both get the long name
+    a.write_text("primo nuovo", "utf-8")
+    assert send(out, a) == [("report.md", "ok")]
+    assert bodies(out) == {"report.md": "primo nuovo", "report.txt.md": "altro"}
+
+
+@windows
+def test_folder_written_with_other_capitals_is_the_same(pair):
+    a, b, out = pair
+    send(out, a, b)
+    other = [Path(str(source.parent).upper()) / "REPORT.TXT" for source in (a, b)]
+    jobs = plan(other, out)
+    assert [writer.check_existing(j, "", False)[1]["source_folder_id"] for j in jobs] == [writer.folder_id(j) for j in jobs]
+    assert [j.target.name for j in jobs] == ["report.md", f"{tagged(b)}.md"]
+
+
+def archive(folder: Path, text: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as z:
+        z.writestr("nota.txt", f"{text} interno")
+    with zipfile.ZipFile(folder / "x.zip", "w") as z:
+        z.writestr("sub/nota.txt", text)
+        z.writestr("y.zip", inner.getvalue())
+    return (folder / "x.zip").resolve()
+
+
+def test_archives_with_the_same_name_in_two_runs(tmp_path):
+    out = tmp_path / "out"
+    sources = [archive(tmp_path / name, name) for name in ("Bianchi", "Verdi")]
+    names = ["x", tagged(sources[1])]
+
+    def notes():
+        return {name: text for name, text in bodies(out).items() if "nota" in name}
+
+    for version in ("", " nuovo"):
+        for source in sources:
+            archive(source.parent, source.parent.name + version)
+            assert set(statuses(convert(source, out)).values()) == {"ok"}
+        want = {}
+        for source, name in zip(sources, names, strict=True):
+            want[f"{name}.zip.contents/sub/nota.md"] = source.parent.name + version
+            want[f"{name}.zip.contents/y.zip.contents/nota.md"] = f"{source.parent.name}{version} interno"
+        assert notes() == want
+        for source in sources:
+            assert set(statuses(convert(source, out)).values()) == {"skipped"}
+    # Only the Markdown file of the first archive is gone: what it held is not overwritten.
+    (out / "x.md").unlink()
+    third = archive(tmp_path / "Neri", "Neri")
+    convert(third, out)
+    assert want.items() <= notes().items()
+    assert len(notes()) == 6
+    assert not any(name in p.read_text("utf-8").split("\n---\n")[0] for p in out.rglob("*.md") for name in ("Verdi", "Neri"))

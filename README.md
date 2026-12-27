@@ -65,7 +65,7 @@ mdall non cancella i tuoi file:
 
 Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi. Se hai modificato l'indice a mano, la tua versione resta come `_index (1).md`. Un `_index.md` che non è di mdall non viene toccato, e in quel caso l'elenco non viene scritto.
 
-Converti insieme le cartelle che hanno file con lo stesso nome: mdall li distingue solo nella stessa esecuzione. In esecuzioni separate verso la stessa cartella, il secondo `report.pdf` sostituisce il risultato del primo.
+Nella cartella a parte possono stare documenti con lo stesso nome presi da cartelle diverse, anche in esecuzioni separate. Il primo `report.pdf` diventa `report.md`, il secondo prende un codice nel nome, per esempio `report-1a2b3c.md`, e lo conserva alle conversioni successive. Per riconoscerli, mdall scrive nel `.md` un codice della cartella di origine, mai il suo nome. Se sposti la cartella di origine, il documento conta come nuovo e ottiene un secondo `.md`. Senza codice sono solo i `.md` salvati accanto all'originale, che nessun altro documento sostituisce finché l'originale è lì, e quelli creati fino alla versione 0.1.3, che vengono aggiornati dal primo documento con lo stesso nome.
 
 Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
 

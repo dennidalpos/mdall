@@ -75,10 +75,13 @@ class Job:
     warnings: tuple[Warn, ...] = ()
     folder: Path | None = None  # where the Markdown goes
     target: Path | None = None  # the Markdown file, see writer.assign
+    home: str = ""  # the folder of the document, also when `source` is a temporary copy from an archive
+    apart: bool = False  # the Markdown goes in a chosen folder, where documents from many folders can meet
 
     @property
     def name(self) -> str:
-        return self.source.name if self.folder == self.source.parent else self.rel.rsplit("/", 1)[-1]
+        beside = self.folder == self.source.parent and not self.apart
+        return self.source.name if beside else self.rel.rsplit("/", 1)[-1]
 
 
 @dataclass

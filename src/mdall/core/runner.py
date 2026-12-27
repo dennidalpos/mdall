@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import multiprocessing
 import os
 import subprocess
@@ -69,22 +68,26 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
                 # A Markdown file needs no Markdown file next to it.
                 if out or not name.lower().endswith((".md", ".markdown")):
                     found.append((here / name, prefix + (here / name).relative_to(item).as_posix()))
-    jobs, taken, seen = [], set(), set()
+    jobs, seen = [], set()
     for source, rel in found:
         if source in seen:
             continue
         seen.add(source)
-        if rel.lower() in taken:  # same name from another folder
-            tag = hashlib.sha256(str(source.parent).encode()).hexdigest()[:6]
-            rel = Path(rel).with_name(f"{Path(rel).stem}-{tag}{Path(rel).suffix}").as_posix()
-        taken.add(rel.lower())
-        jobs.append(Job(source, rel, rel, folder=(out / rel).parent if out else source.parent))
+        folder = (out / rel).parent if out else source.parent
+        jobs.append(Job(source, rel, rel, folder=folder, home=plain_path(source.parent), apart=out is not None))
     return writer.assign(jobs)
 
 
-def _parent(rel: str, archive: str) -> Path:
-    """The folder of a file inside its archive."""
-    return Path(rel.removeprefix(f"{archive}.contents/")).parent
+def _inside(child: Job, archive: Job) -> Job:
+    """Complete the job of a file found in an archive."""
+    parent = Path(child.rel.removeprefix(f"{archive.rel}.contents/")).parent
+    return replace(
+        child,
+        folder=archive.folder / f"{archive.name}.contents" / parent,
+        # It was extracted in a temporary folder, which changes every time: the archive does not.
+        home=f"{archive.home}/{archive.source.name}/{parent.as_posix()}",
+        apart=archive.apart,
+    )
 
 
 class _Board:
@@ -245,8 +248,7 @@ class Runner:
                 folder = Path(tempfile.mkdtemp(dir=tmp))
                 children, warnings = expand(job, folder)
                 job = replace(job, warnings=(*job.warnings, *warnings))
-                inside = [replace(c, folder=job.folder / f"{job.name}.contents" / _parent(c.rel, job.rel)) for c in children]
-                for child in writer.assign(inside):
+                for child in writer.assign([_inside(c, job) for c in children]):
                     emit("queued", child, None)
                     todo.put(child)
             elif key == "archive":

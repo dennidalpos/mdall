@@ -28,6 +28,7 @@ from .textio import table
 
 INDEX = "_index.md"
 MARKER = "_mdall.json"  # in each pictures folder: the source name and the hash of every picture
+FOLDER_ID = "source_folder_id"  # in the header, only in a chosen folder: tells apart documents with the same name
 _HASH_LINE = re.compile(r"^output_sha256: .*$", re.M)
 _SIDECARS = (".srt", ".vtt")
 
@@ -217,9 +218,83 @@ def is_ours(path: Path) -> bool:
     return read_header(path)[0] is not None
 
 
-def _made_from(path: Path, name: str) -> bool:
+def folder_id(job: Job) -> str:
+    """Stands for the folder of the document without telling its name. Windows ignores the case of a path."""
+    return hashlib.sha256(os.path.normcase(job.home).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def _tag(job: Job) -> str:
+    """What a name gets when another document has it. Earlier versions made it like this: keep it to find their files."""
+    return hashlib.sha256(job.home.encode("utf-8", "surrogatepass")).hexdigest()[:6]
+
+
+def _tagged(job: Job) -> Job:
+    """report.pdf becomes report-1a2b3c.pdf."""
+
+    def tag(path: str) -> str:
+        head, slash, name = path.rpartition("/")
+        return f"{head}{slash}{Path(name).stem}-{_tag(job)}{Path(name).suffix}"
+
+    return replace(job, rel=tag(job.rel), label=tag(job.label))
+
+
+def _from_elsewhere(path: Path, header: dict | None, job: Job) -> bool:
+    """The file was made from a document of another folder, whatever the name of the document."""
+    if header is None:
+        return False
+    if FOLDER_ID in header:
+        return str(header[FOLDER_ID]) != folder_id(job)
+    # Without the folder: made by an earlier version, or next to its original, which is then still there.
+    original = long_path(path.parent / Path(str(header.get("source", ""))).name)
+    if not job.apart or not original.is_file():
+        return False
+    with suppress(OSError):  # in doubt, it is another one
+        if os.path.samefile(original, long_path(job.source)):
+            return False
+    return not (original.suffix.lower() == ".md" and is_ours(original))  # out/notes.md, made from notes.md
+
+
+def _is_from_elsewhere(path: Path, job: Job) -> bool:
+    return _from_elsewhere(path, read_header(path)[0], job)
+
+
+def _whose(path: Path, job: Job) -> str:
+    """Compare a Markdown file with a document. Empty if mdall did not make it from a document with this name, else:
+    "own", "other" (the document is in another folder) or "unsure" (an earlier version did not write the folder)."""
     header, _ = read_header(path)
-    return header is not None and str(header.get("source", "")).rsplit("/", 1)[-1] == name
+    if header is None:
+        return ""
+    source, name = str(header.get("source", "")).rsplit("/", 1)[-1], job.name
+    # In a chosen folder Doc.txt and doc.txt can come from two folders, and want the same file.
+    if source != name and not (job.apart and source.lower() == name.lower()):
+        return ""
+    if _from_elsewhere(path, header, job):
+        return "other"
+    # A tag in the name tells the folder too.
+    return "own" if FOLDER_ID in header or not job.apart or _tag(job) in job.name else "unsure"
+
+
+def _tell_apart(jobs: list[Job]) -> list[Job]:
+    """Add a tag to the documents whose name belongs to one from another folder, in this run or in an earlier one."""
+
+    def has(job: Job, whose: str) -> bool:
+        return job.apart and any(_whose(path, job) == whose for path in names(job))
+
+    def blocked(job: Job) -> bool:
+        """The long name, the last resort, belongs to a document with any name: report.txt.log can have report.txt.md."""
+        short, full = names(job)
+        return job.apart and _is_from_elsewhere(full, job) and _whose(short, job) != "unsure"
+
+    owners = [has(job, "own") for job in jobs]
+    result, taken = list(jobs), set()
+    # Who already has a file with the plain name keeps it, or that file would stay behind as a stale copy.
+    for i in sorted(range(len(jobs)), key=lambda i: not owners[i]):
+        job, tagged = jobs[i], _tagged(jobs[i])
+        # The tagged file is used also when the plain name has become free, for the same reason.
+        if job.rel.lower() in taken or (not owners[i] and (has(job, "other") or blocked(job) or has(tagged, "own"))):
+            result[i] = tagged
+        taken.add(result[i].rel.lower())
+    return result
 
 
 def assign(jobs: list[Job]) -> list[Job]:
@@ -228,6 +303,7 @@ def assign(jobs: list[Job]) -> list[Job]:
     The other files of the source folder count even if they are not converted now, so the
     name does not depend on what else is in the run.
     """
+    jobs = _tell_apart(jobs)
     near: dict[Path, tuple[Counter[str], set[str]]] = {}
 
     def siblings(folder: Path) -> tuple[Counter[str], set[str]]:
@@ -240,25 +316,41 @@ def assign(jobs: list[Job]) -> list[Job]:
             near[folder] = Counter(base_of(name).lower() for name in files), {name.lower() for name in files}
         return near[folder]
 
-    def taken(short: Path, name: str) -> bool:
-        return not _made_from(short, name) if short.exists() else _in_the_way(assets_of(short), name)
+    def taken(short: Path, job: Job) -> bool:
+        return _whose(short, job) not in ("own", "unsure") if short.exists() else _in_the_way(assets_of(short), job.name)
 
     wanted = Counter(str(names(job)[0]).lower() for job in jobs)
     long_names = {str(names(job)[1]).lower() for job in jobs}
+    long_here = {(job.home, str(names(job)[1]).lower()) for job in jobs}
+
+    def choose(job: Job) -> Path:
+        short, full = names(job)
+        key = str(short).lower()
+        base = base_of(job.source.name).lower()  # not job.name, which can have a tag
+        bases, files = siblings(job.source.parent)
+        # The short name of report.txt.log is the long name of report.txt.
+        needed = short != full and (base in files or (job.home, key) in long_here)
+        contested = (
+            wanted[key] > 1
+            or bases[base] > 1
+            or needed
+            or (short != full and key in long_names)
+            or short.name == INDEX
+            or taken(short, job)
+        )
+        if contested and job.apart and not needed:
+            # With documents of many folders, one that has the short name keeps it: the long one may not be free.
+            whose = _whose(short, job)
+            contested = whose != "own" and not (whose == "unsure" and _is_from_elsewhere(full, job))
+        return full if contested else short
+
     result = []
     for job in jobs:
-        short, full = names(job)
-        base = base_of(job.name).lower()
-        bases, files = siblings(job.source.parent)
-        contested = (
-            wanted[str(short).lower()] > 1
-            or bases[base] > 1
-            # The short name of report.txt.log is the long name of report.txt.
-            or (short != full and (base in files or str(short).lower() in long_names))
-            or short.name == INDEX
-            or taken(short, job.name)
-        )
-        result.append(replace(job, target=full if contested else short))
+        target = choose(job)
+        if job.apart and target == names(job)[1] and _is_from_elsewhere(target, job):
+            job = _tagged(job)
+            target = choose(job)
+        result.append(replace(job, target=target))
     return result
 
 
@@ -290,7 +382,7 @@ def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dic
         # A folder with the name we need and no Markdown file is someone else's, unless its marker says otherwise.
         return (Status.CONFLICT if _in_the_way(assets_of(target), job.name) else None), {}
     header, untouched = read_header(target)
-    if header is None:  # not even with force: that is for our own files
+    if header is None or _from_elsewhere(target, header, job):  # not even with force: that is for our own files
         return Status.CONFLICT, {}
     if force:
         return None, {}
@@ -302,7 +394,7 @@ def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dic
 def _drop_old_name(job: Job) -> None:
     """The same document may have been written with the other name, when it had no namesake."""
     for path in names(job):
-        if path not in (job.target, long_path(job.source)) and _made_from(path, job.name) and read_header(path)[1]:
+        if path not in (job.target, long_path(job.source)) and _whose(path, job) == "own" and read_header(path)[1]:
             assets = long_path(assets_of(path))
             # The two go together: if the folder has to stay, its Markdown file stays too.
             if os.path.lexists(assets) and not _may_go(assets, job.name, leaving=path):
@@ -311,13 +403,15 @@ def _drop_old_name(job: Job) -> None:
             shutil.rmtree(assets, ignore_errors=True)
 
 
-def _check_again(target: Path, force: bool) -> None:
+def _check_again(job: Job, force: bool) -> None:
     """Converting can take minutes, and meanwhile the user may have written in the Markdown file."""
-    if not target.exists():
+    if not job.target.exists():
         return
-    header, untouched = read_header(target)
+    header, untouched = read_header(job.target)
     if header is None:
         raise ConversionError("conflict", "The Markdown file is not from mdall, so it was kept")
+    if _from_elsewhere(job.target, header, job):
+        raise ConversionError("conflict", "The Markdown file is of a document from another folder, so it was kept")
     if not (untouched or force):
         raise ConversionError("conflict", "The Markdown file was edited during the conversion, so it was kept")
 
@@ -339,6 +433,7 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force
     body = body.replace(ASSET_SCHEME, quote(assets.name) + "/")
     header = {
         "source": job.label,
+        **({FOLDER_ID: folder_id(job)} if job.apart else {}),
         "title": result.title or job.name,
         "format": fmt,
         "status": status.value,
@@ -368,7 +463,7 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force
             # The old pictures that stay are listed too: they go when no other file uses the folder.
             files = stay | {names[name]: digest for name, digest in hashes.items()}
             long_path(stage / "assets" / MARKER).write_text(json.dumps({"source": job.name, "files": files}), "utf-8")
-        _check_again(target, force)
+        _check_again(job, force)
         if os.path.lexists(assets):
             os.replace(assets, old)  # once moved aside, nothing can slip in before the swap
             if target.exists():
@@ -377,7 +472,7 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force
                 raise ConversionError(
                     "conflict", "The pictures folder was changed, is in use or is not from mdall, so it was kept"
                 )
-            _check_again(target, force)  # copying the user's files can take a while too
+            _check_again(job, force)  # copying the user's files can take a while too
         if (stage / "assets").exists():
             os.replace(stage / "assets", assets)
             placed = True
