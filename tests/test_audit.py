@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -428,6 +429,116 @@ def test_chosen_folder_that_holds_one_of_the_documents(pair):
     assert plan([b], None)[0].target.name == "report.txt.md"
     writer.write(plan([b], None)[0], Result("secondo nuovo", "test"), "txt", "0", "0")
     assert bodies(b.parent) == {"report.md": "primo", f"{tagged(b)}.md": "secondo", "report.txt.md": "secondo nuovo"}
+
+
+def beside(*sources: Path) -> list[tuple[str, str]]:
+    """One run without a chosen folder. Returns the Markdown file and the status of each source."""
+    done = Runner(Options(), workers=2).run(sources)
+    assert len({o.source for o in done}) == len(done) == len(sources)  # the list of results tells them apart
+    found = {Path(o.output).parent: (Path(o.output).name, str(o.status)) for o in done}
+    return [found[source.parent] for source in sources]
+
+
+def written_before(source: Path, name: str, text: str, by: Path | None = None) -> Path:
+    """A Markdown file with a picture that an earlier version wrote for a document that had a namesake in the run."""
+    (job,) = plan([source], None)
+    result = Result(f"{text}\n\n![](mdall-asset:i.png)", "test", assets={"i.png": text.encode()})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(writer, "_drop_old_name", lambda job: None)  # those versions did not know the other as theirs
+        path, _ = writer.write(replace(job, target=job.folder / name), result, "txt", "0", "0")
+    old = path.read_text("utf-8").replace(f"source: {source.name}\n", f"source: {tagged(by or source)}.txt\n", 1)
+    path.write_text(writer._HASH_LINE.sub(f"output_sha256: {writer._seal(old)}", old, count=1), "utf-8", newline="\n")
+    header, untouched = writer.read_header(path)
+    assert untouched and header["source"] == f"{tagged(by or source)}.txt"
+    return path
+
+
+def content(*folders: Path) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for folder in folders for p in folder.rglob("*") if p.is_file()}
+
+
+def test_namesakes_next_to_their_sources_keep_their_files(pair):
+    a, b, _ = pair
+    assert beside(a, b) == [("report.md", "ok")] * 2
+    before = content(a.parent, b.parent)
+    assert len(before) == 4
+    for sources in ((a, b), (b, a), (a,), (b,)):
+        assert beside(*sources) == [("report.md", "skipped")] * len(sources)
+    assert content(a.parent, b.parent) == before
+    assert [writer.read_header(s.with_suffix(".md"))[0]["source"] for s in (a, b)] == ["report.txt"] * 2
+    # Also when they change, together or alone.
+    b.write_text("secondo nuovo", "utf-8")
+    assert beside(b, a) == [("report.md", "ok"), ("report.md", "skipped")]
+    b.write_text("secondo ancora", "utf-8")
+    assert beside(b) == [("report.md", "ok")]
+    assert bodies(b.parent) == {"report.md": "secondo ancora"}
+
+
+def test_the_text_does_not_depend_on_a_namesake_in_the_run(tmp_path):
+    archives = []
+    for name in ("Bianchi", "Verdi"):
+        (tmp_path / name).mkdir()
+        archives.append((tmp_path / name / "dati.zip").resolve())
+        with zipfile.ZipFile(archives[-1], "w") as z:
+            z.writestr("a.txt", name)
+    done = Runner(Options(), workers=2).run(archives)
+    assert len({o.source for o in done}) == len(done) == 4
+    for archive in archives:
+        text = archive.with_suffix(".md").read_text("utf-8")
+        assert "\nsource: dati.zip\n" in text and "\n# dati.zip\n" in text and "`dati.zip.contents`" in text
+        inner = archive.with_name("dati.zip.contents") / "a.md"
+        assert writer.read_header(inner)[0]["source"] == "dati.zip!/a.txt"
+
+
+@pytest.mark.parametrize("together", [False, True])
+def test_second_copy_of_an_earlier_version_is_removed(pair, together):
+    a, b, _ = pair
+    written_before(b, "report.md", "vecchio")
+    written_before(b, "report.txt.md", "vecchio")
+    assert len(list(b.parent.iterdir())) == 5
+    assert beside(*([a, b] if together else [b]))[-1] == ("report.md", "ok")
+    assert sorted(p.name for p in b.parent.iterdir()) == ["report.md", "report.txt"]
+    assert bodies(b.parent) == {"report.md": "secondo"}
+
+
+def test_second_copy_that_the_user_edited_is_kept(pair):
+    _, b, _ = pair
+    written_before(b, "report.md", "vecchio")
+    second = written_before(b, "report.txt.md", "vecchio")
+    with second.open("a", encoding="utf-8") as f:
+        f.write("mia nota")
+    before = {p: data for p, data in content(b.parent).items() if "report.txt." in str(p)}
+    assert len(before) == 3
+    assert beside(b) == [("report.md", "ok")]
+    assert before.items() <= content(b.parent).items()
+    assert bodies(b.parent)["report.md"] == "secondo"
+
+
+def test_second_copy_with_changed_pictures_is_kept(pair):
+    _, b, _ = pair
+    written_before(b, "report.md", "vecchio")
+    second = written_before(b, "report.txt.md", "vecchio")
+    (writer.assets_of(second) / "mio.txt").write_text("mio", "utf-8")
+    assert beside(b) == [("report.md", "ok")]
+    assert second.exists() and (writer.assets_of(second) / "mio.txt").read_text("utf-8") == "mio"
+
+
+def test_edited_file_of_a_namesake_is_kept(pair):
+    a, b, _ = pair
+    with written_before(b, "report.md", "vecchio").open("a", encoding="utf-8") as f:
+        f.write("mia nota")
+    written_before(b, "report.txt.md", "vecchio")
+    before = content(b.parent)
+    assert beside(a, b) == [("report.md", "ok"), ("report.md", "conflict")]
+    assert content(b.parent) == before
+
+
+def test_file_with_the_tag_of_another_folder_is_kept(pair):
+    a, b, _ = pair
+    written_before(b, "report.md", "vecchio", by=a)
+    before = content(b.parent)
+    assert beside(b) == [("report.txt.md", "ok")]
+    assert before.items() <= content(b.parent).items()
 
 
 def test_next_to_the_original_the_header_has_no_folder(tmp_path):

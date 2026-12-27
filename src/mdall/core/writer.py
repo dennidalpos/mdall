@@ -235,14 +235,16 @@ def _tag(job: Job) -> str:
     return hashlib.sha256(job.home.encode("utf-8", "surrogatepass")).hexdigest()[:6]
 
 
-def _tagged(job: Job) -> Job:
+def _with_tag(path: str, job: Job) -> str:
     """report.pdf becomes report-1a2b3c.pdf."""
+    head, slash, name = path.rpartition("/")
+    return f"{head}{slash}{Path(name).stem}-{_tag(job)}{Path(name).suffix}"
 
-    def tag(path: str) -> str:
-        head, slash, name = path.rpartition("/")
-        return f"{head}{slash}{Path(name).stem}-{_tag(job)}{Path(name).suffix}"
 
-    return replace(job, rel=tag(job.rel), label=tag(job.label))
+def _tagged(job: Job) -> Job:
+    result = replace(job, rel=_with_tag(job.rel, job), label=_with_tag(job.label, job))
+    # Next to its source the Markdown file has no tag. In the header it would change with what else is in the run.
+    return replace(result, plain=job.label) if result.name == job.name else result
 
 
 def _from_elsewhere(path: Path, header: dict | None, job: Job) -> bool:
@@ -272,6 +274,8 @@ def _whose(path: Path, job: Job) -> str:
     if header is None:
         return ""
     source, name = str(header.get("source", "")).rsplit("/", 1)[-1], job.name
+    if not job.apart and source == _with_tag(name, job):
+        source = name  # earlier versions wrote the tag also next to the source, see _tagged
     # In a chosen folder Doc.txt and doc.txt can come from two folders, and want the same file.
     if source != name and not (job.apart and source.lower() == name.lower()):
         return ""
@@ -456,7 +460,7 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force
     body = _rename_links(body, names)
     body = body.replace(ASSET_SCHEME, quote(assets.name) + "/")
     header = {
-        "source": job.label,
+        "source": job.plain or job.label,
         **({FOLDER_ID: folder_id(job)} if job.apart else {}),
         "title": result.title or job.name,
         "format": fmt,

@@ -9,7 +9,7 @@ def convert(job: Job, options: Options, ext: str) -> Result:
         rows = [[name, size] for name, size, _, _ in members(job.source)]
     except BROKEN as e:
         raise ConversionError("corrupt_file", f"The archive cannot be read: {e}") from e
-    name = job.rel.rsplit("/", 1)[-1]
+    name = job.name
     text = f"# {name}\n\nArchive with {len(rows)} files, converted in the folder `{name}.contents`."
     if rows:
         text += "\n\n" + table([["File", "Bytes"], *rows])

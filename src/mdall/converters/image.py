@@ -11,7 +11,7 @@ _EXIF = {271: "camera_make", 272: "camera_model", 306: "date", 270: "description
 
 
 def convert(job: Job, options: Options, ext: str) -> Result:
-    name = job.rel.rsplit("/", 1)[-1]
+    name = job.name
     asset = f"original.{ext}"
     result = Result("", "image", assets={asset: job.source.read_bytes()})
     parts = [f"# {name}", f"![{name}]({ASSET_SCHEME}{asset})"]

@@ -109,6 +109,7 @@ def _inside(child: Job, archive: Job) -> Job:
         # It was extracted in a temporary folder, which changes every time: the archive does not.
         home=f"{archive.home}/{archive.source.name}/{parent.as_posix()}",
         apart=archive.apart,
+        plain=archive.plain and archive.plain + child.label.removeprefix(archive.label),
     )
 
 

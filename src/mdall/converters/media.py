@@ -36,7 +36,7 @@ def _embedded(path: str, index: int) -> list[str]:
 
 
 def convert(job: Job, options: Options, ext: str) -> Result:
-    name = job.rel.rsplit("/", 1)[-1]
+    name = job.name
     result = Result("", "media")
     spoken = found = False
     try:

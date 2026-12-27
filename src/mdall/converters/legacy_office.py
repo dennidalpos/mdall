@@ -31,6 +31,6 @@ def convert(job: Job, options: Options, ext: str) -> Result:
         if not output.exists():
             detail = done.stderr.decode("utf-8", "replace").strip()[-200:]
             raise ConversionError("corrupt_file", f"LibreOffice could not read the file. {detail}".strip())
-        result = convert_bytes(output.read_bytes(), Path(job.rel).stem, modern)
+        result = convert_bytes(output.read_bytes(), Path(job.name).stem, modern)
     result.converter = "libreoffice + docling"
     return result

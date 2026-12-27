@@ -65,7 +65,7 @@ def _tidy_spaces(document) -> None:
 
 
 def convert(job: Job, options: Options, ext: str) -> Result:
-    return convert_bytes(job.source.read_bytes(), Path(job.rel).stem, ext)
+    return convert_bytes(job.source.read_bytes(), Path(job.name).stem, ext)
 
 
 def convert_bytes(data: bytes, stem: str, ext: str) -> Result:
