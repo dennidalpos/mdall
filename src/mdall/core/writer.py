@@ -166,28 +166,33 @@ def assign(jobs: list[Job]) -> list[Job]:
     The other files of the source folder count even if they are not converted now, so the
     name does not depend on what else is in the run.
     """
-    near: dict[Path, Counter[str]] = {}
+    near: dict[Path, tuple[Counter[str], set[str]]] = {}
 
-    def siblings(folder: Path) -> Counter[str]:
+    def siblings(folder: Path) -> tuple[Counter[str], set[str]]:
         if folder not in near:
             try:
                 files = [p for p in long_path(folder).iterdir() if formats.extension_of(p.name) in formats.EXTENSIONS]
             except OSError:
                 files = []
-            near[folder] = Counter(base_of(p.name).lower() for p in files if not (p.suffix.lower() == ".md" and is_ours(p)))
+            files = [p.name for p in files if not (p.suffix.lower() == ".md" and is_ours(p))]
+            near[folder] = Counter(base_of(name).lower() for name in files), {name.lower() for name in files}
         return near[folder]
 
     def taken(short: Path, name: str) -> bool:
         return not _made_from(short, name) if short.exists() else _in_the_way(assets_of(short), name)
 
     wanted = Counter(str(names(job)[0]).lower() for job in jobs)
+    long_names = {str(names(job)[1]).lower() for job in jobs}
     result = []
     for job in jobs:
         short, full = names(job)
         base = base_of(job.name).lower()
+        bases, files = siblings(job.source.parent)
         contested = (
             wanted[str(short).lower()] > 1
-            or siblings(job.source.parent)[base] > 1
+            or bases[base] > 1
+            # The short name of report.txt.log is the long name of report.txt.
+            or (short != full and (base in files or str(short).lower() in long_names))
             or short.name == INDEX
             or taken(short, job.name)
         )
@@ -209,7 +214,7 @@ def read_header(path: Path) -> tuple[dict | None, bool]:
         return None, False
     try:
         header = yaml.safe_load(text[4:end])
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):  # an impossible date is a ValueError
         return None, False
     if not isinstance(header, dict) or "output_sha256" not in header:
         return None, False
@@ -318,15 +323,17 @@ def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str) -> tu
 def write_index(out: Path, outcomes: list[Outcome]) -> Path | None:
     """List every converted file in the folder, plus what this run could not convert."""
     index = out / INDEX
-    if index.exists() and read_header(index)[0] is None:
-        return None  # someone else's file
+    edited = False
+    if index.exists():
+        header, untouched = read_header(index)
+        if header is None:
+            return None  # someone else's file
+        edited = not untouched
     rows: list[list[object]] = [["File", "Title", "Format", "Characters", "Status", "Warnings"]]
     totals = 0
     for path in sorted(long_path(out).rglob("*.md")):
-        if path.name == INDEX and path.parent == long_path(out):
-            continue
         header, _ = read_header(path)
-        if header is None:
+        if header is None or "source" not in header:  # not a document: an index, or an old copy of it
             continue
         rel = path.relative_to(long_path(out)).as_posix()
         size = len(path.read_text("utf-8"))
@@ -345,6 +352,12 @@ def write_index(out: Path, outcomes: list[Outcome]) -> Path | None:
         ]
     header = {"title": "Index", "generated_by": f"mdall {__version__}", "output_sha256": ""}
     text = f"---\n{yaml.safe_dump(header, sort_keys=False)}---\n\n" + "\n\n".join(body) + "\n"
+    text = text.encode("utf-8", "replace").decode()  # Windows allows file names that are not valid Unicode
     out.mkdir(parents=True, exist_ok=True)
+    if edited:  # keep the user's notes
+        number = 1
+        while os.path.lexists(copy := out / f"{index.stem} ({number}).md"):
+            number += 1
+        index.rename(copy)
     index.write_text(_HASH_LINE.sub(f"output_sha256: {_seal(text)}", text, count=1), "utf-8", newline="\n")
     return index

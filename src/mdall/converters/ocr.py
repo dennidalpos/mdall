@@ -5,15 +5,17 @@ from __future__ import annotations
 import functools
 import itertools
 import re
+from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from ..core.models import Options, Result
+from ..core.models import ConversionError, Options, Result
 from ..core.resources import tessdata
 
 LOW = 70  # below this confidence the text needs a check
 CLEAR = 60  # in a poor image, words below this are more often wrong than right
 USELESS = 35  # below this it is noise from a picture without text
+LARGEST = 10_000  # pixels: larger images are reduced
 ENLARGED = 6000  # pixels: larger images are not enlarged
 GAP = "[?]"  # stands for words that could not be read
 # A good mean can hide an area read badly. The two limits forgive odd words, logos and stamps.
@@ -27,7 +29,11 @@ def _engine(languages: str):
 
     # Its image library reports harmless details of the layout on stderr. Real failures raise.
     tesserocr.set_leptonica_log_level(tesserocr.LeptLogLevel.NONE)
-    return tesserocr.PyTessBaseAPI(path=tessdata(), lang=languages, psm=tesserocr.PSM.AUTO)
+    folder = tessdata()
+    missing = [name for name in languages.split("+") if not (Path(folder) / f"{name.lstrip('~')}.traineddata").is_file()]
+    if missing:
+        raise ConversionError("ocr_data_missing", f"There is no text recognition data for: {', '.join(missing)}")
+    return tesserocr.PyTessBaseAPI(path=folder, lang=languages, psm=tesserocr.PSM.AUTO)
 
 
 def _read(image: Image.Image, languages: str, dpi: int) -> tuple[str, int]:
@@ -93,9 +99,15 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     if image.mode in ("RGBA", "LA", "P"):
         image = image.convert("RGBA")
         image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
+    if image.mode.startswith(("I", "F")):  # more than 8 bits: Pillow would cut the values, not scale them
+        image = image.convert("I" if image.mode.startswith("I") else "F").convert("F")
+        low, high = image.getextrema()
+        if high > low:
+            scale = 255 / (high - low)
+            image = image.point(lambda value: value * scale - low * scale)
     image = ImageOps.grayscale(image)
-    if max(image.size) > 10000:
-        image.thumbnail((10000, 10000))
+    if max(image.size) > LARGEST:
+        image.thumbnail((LARGEST, LARGEST))
     dpi = dpi if 70 <= dpi <= 1200 else 200
     text, confidence = _read(image, options.languages, dpi)
     if confidence >= LOW:

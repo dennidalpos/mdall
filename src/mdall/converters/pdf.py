@@ -185,13 +185,14 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
                 low.append(number)
         if scanned:
             # Match the resolution of ordinary scans. More pixels do not read better.
-            image = page.render(scale=300 / 72).to_pil()
+            scale = min(300 / 72, ocr.LARGEST / max(page.get_size()))  # a poster would fill the memory
+            image = page.render(scale=scale).to_pil()
             blank = image.convert("L").getextrema()[0] > 200
             if options.ocr == "off":
                 if not blank and (share > 0.05 or broken):
                     unread.append(number)
             elif not blank:
-                read, confidence, doubt = ocr.recognize(image, options, 300)
+                read, confidence, doubt = ocr.recognize(image, options, round(scale * 72))
                 if read and (broken or _coverage(words(read), text) < 0.8):
                     ocr.note(result, f"page {number}", confidence, doubt)
                     body = f"{'' if broken else body}\n\n<!-- ocr: confidence {confidence}% -->\n\n{read}".strip()

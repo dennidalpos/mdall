@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import lzma
 import re
 import tarfile
 import zipfile
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
 
 from .models import ConversionError, Job, Warn
+from .textio import decode
 from .writer import MARKER
 
+# What the libraries raise on a damaged archive.
+BROKEN = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError, NotImplementedError, ValueError)
 MAX_DEPTH = 3
 MAX_FILES = 10_000
 MAX_BYTES = 2 * 1024**3
@@ -46,7 +51,9 @@ def members(path: Path) -> Iterator[tuple[str, int, int, object]]:
             with tarfile.open(path) as t:
                 for info in t:
                     if info.isfile():
-                        yield info.name, info.size, info.size, lambda i=info: t.extractfile(i)
+                        # Old programs write names in the Windows code page, not in UTF-8.
+                        name = decode(info.name.encode("utf-8", "surrogateescape"))[0]
+                        yield name, info.size, info.size, lambda i=info: t.extractfile(i)
         except tarfile.TarError as e:
             raise ConversionError("corrupt_file", f"The archive cannot be read: {e}") from e
 
@@ -92,6 +99,6 @@ def expand(job: Job, folder: Path) -> tuple[list[Job], list[Warn]]:
             with opener() as source:
                 total += _copy(source, target, size)
             jobs.append(Job(target, f"{job.rel}.contents/{safe}", f"{job.label}!/{safe}", job.depth + 1))
-    except (zipfile.BadZipFile, EOFError, OSError, NotImplementedError) as e:
+    except BROKEN as e:
         raise ConversionError("corrupt_file", f"The archive cannot be read: {e}") from e
     return jobs, warnings

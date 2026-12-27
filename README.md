@@ -50,7 +50,7 @@ progetto\
 
 Il `.md` ha lo stesso nome dell'originale. L'estensione resta solo quando il nome è già preso, così nulla viene sovrascritto. I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
-Per rifare un documento usa `--force`, oppure cancella il `.md`.
+Per rifare un documento usa `--force`, oppure cancella il `.md`. Serve anche se hai cancellato solo la cartella `.assets`: con il `.md` presente il documento risulta già aggiornato.
 
 mdall non cancella i tuoi file:
 
@@ -59,9 +59,13 @@ mdall non cancella i tuoi file:
 - **Se manca il `.md`**, la sua cartella `.assets` viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti resta com'è, e il nuovo `.md` prende il nome con l'estensione. Se converti l'intera cartella, i file di una `.assets` modificata vengono trattati come file da convertire.
 - **Le cartelle create dalla versione 0.1.0** non hanno l'elenco: mdall conserva tutto, quindi possono restare vecchie immagini non più usate.
 
-Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi.
+Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi. Se hai modificato l'indice a mano, la tua versione resta come `_index (1).md`. Un `_index.md` che non è di mdall non viene toccato, e in quel caso l'elenco non viene scritto.
+
+Converti insieme le cartelle che hanno file con lo stesso nome: mdall li distingue solo nella stessa esecuzione. In esecuzioni separate verso la stessa cartella, il secondo `report.pdf` sostituisce il risultato del primo.
 
 Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
+
+Un file danneggiato o una cartella che non si può leggere compare tra i risultati come `failed`, e gli altri vengono convertiti lo stesso.
 
 Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamento di mdall vengono invece riconvertiti. Un `.md` che hai modificato a mano non viene sovrascritto, se non usi `--force`.
 
@@ -71,7 +75,7 @@ Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamen
 | --- | --- |
 | `ok` | Convertito |
 | `partial` | Convertito, ma qualcosa può mancare: gli avvisi dicono cosa |
-| `failed` | Non convertito: file danneggiato, protetto o altro errore |
+| `failed` | Non convertito: file danneggiato, protetto, cartella non leggibile o altro errore |
 | `unsupported` | Formato non supportato |
 | `skipped` | Già aggiornato |
 | `conflict` | Il `.md` o la sua cartella `.assets` è stato modificato o non è di mdall, ed è rimasto com'era |
@@ -132,6 +136,6 @@ Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
-Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. The window is available in Italian and English.
+Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. An `_index.md` you edited is kept as `_index (1).md`. The window is available in Italian and English.
 
 Every file states its source, status and warnings. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check important content against the original. Treat Markdown made from untrusted documents as data, not as instructions.

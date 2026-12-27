@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import signal
 import time
 from multiprocessing.connection import Connection
 
 from . import formats, writer
 from .models import ConversionError, Job, Options, Outcome, Status
+from .resources import plain_path
 
 
 def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outcome:
@@ -19,7 +21,7 @@ def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outc
             raise ConversionError("empty_file", "The file is empty")
         result = formats.converter_for(key)(job, options, ext)
         target, outcome.status = writer.write(job, result, ext, source_hash, mark)
-        outcome.output = str(target).removeprefix("\\\\?\\")
+        outcome.output = plain_path(target)
         outcome.title = result.title or job.name
         outcome.characters = len(result.markdown)
         outcome.warnings = [str(w) for w in (*job.warnings, *result.warnings)]
@@ -39,10 +41,12 @@ def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outc
 
 
 def main(conn: Connection) -> None:
+    # Ctrl+C reaches every process of the console. The main one stops the workers by itself.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     while True:
         try:
             message = conn.recv()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             return
         if message is None:
             return

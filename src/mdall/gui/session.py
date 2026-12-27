@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..core.models import Job, Options, Outcome, Status
 from ..core.runner import Runner
+from .i18n import TEXTS
 
 DONE = {s.value for s in Status}
 
@@ -39,7 +40,7 @@ class Session:
         try:
             saved = json.loads(settings_file().read_text("utf-8"))
             self.output = Path(saved["output"]) if saved["output"] else None
-            self.language = saved.get("language")
+            self.language = saved["language"] if saved.get("language") in TEXTS else None
             self.ocr = bool(saved.get("ocr", True))
         except (OSError, ValueError, KeyError, TypeError):
             pass

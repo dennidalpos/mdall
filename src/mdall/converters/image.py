@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
 from ..core.models import ASSET_SCHEME, ConversionError, Job, Options, Result
@@ -29,7 +31,8 @@ def convert(job: Job, options: Options, ext: str) -> Result:
                     if number > frames:
                         break
                     where = f"page {number}" if frames > 1 else "image"
-                    dpi = int(float((image.info.get("dpi") or (0,))[0]))
+                    dpi = float((image.info.get("dpi") or (0,))[0])
+                    dpi = int(dpi) if math.isfinite(dpi) else 0
                     text, confidence, doubt = ocr.recognize(ImageOps.exif_transpose(frame), options, dpi)
                     if frames > 1:
                         parts.append(f"<!-- page: {number} -->")

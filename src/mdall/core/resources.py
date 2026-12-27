@@ -50,3 +50,9 @@ def long_path(path: Path) -> Path:
     if sys.platform != "win32" or len(text) < 240 or text.startswith("\\\\?\\"):
         return path
     return Path("\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text)
+
+
+def plain_path(path: Path) -> str:
+    """Undo `long_path`, for a path to show or to give to other programs."""
+    text = str(path)
+    return "\\\\" + text[8:] if text.startswith("\\\\?\\UNC\\") else text.removeprefix("\\\\?\\")

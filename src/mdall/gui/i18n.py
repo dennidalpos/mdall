@@ -81,6 +81,7 @@ TEXTS = {
         "not_writable": "Non posso scrivere il .md accanto all'originale: scegli un'altra cartella",
         "unreadable": "Il file non si può aprire: forse è in uso o mancano i permessi",
         "conversion_error": "Errore durante la conversione",
+        "index_not_written": "I documenti sono pronti, ma l'indice non si può scrivere: forse è aperto o in sola lettura",
     },
     "en": {
         "tagline": "Documents and media to Markdown, without leaving your PC",
@@ -157,6 +158,7 @@ TEXTS = {
         "not_writable": "The .md cannot be written next to the original: choose another folder",
         "unreadable": "The file cannot be opened: it may be in use, or you lack permission",
         "conversion_error": "Error during conversion",
+        "index_not_written": "The documents are ready, but the index cannot be written: it may be open or read-only",
     },
 }
 

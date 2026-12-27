@@ -17,7 +17,7 @@ from pathlib import Path
 from . import formats, writer
 from .archives import MAX_DEPTH, expand
 from .models import ConversionError, Job, Options, Outcome, Status, Warn
-from .resources import NO_WINDOW, long_path
+from .resources import NO_WINDOW, long_path, plain_path
 from .worker import main as worker_main
 
 _IGNORED_DIRS = {".git", ".svn", ".hg", "__pycache__", "node_modules", "$recycle.bin", "system volume information"}
@@ -53,12 +53,18 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
         if not item.is_dir():
             raise FileNotFoundError(str(item))
         prefix = f"{item.name or item.drive.rstrip(':')}/" if len(folders) > 1 or len(inputs) > 1 else ""
-        for base, dirs, files in os.walk(item):
+
+        def unreadable(error: OSError, item: Path = item, prefix: str = prefix) -> None:
+            # Opening it as a file fails too, and that puts it among the results.
+            folder = Path(error.filename)
+            found.append((folder, prefix + folder.relative_to(item.parent if folder == item else item).as_posix()))
+
+        for base, dirs, files in os.walk(item, onerror=unreadable):
             here = Path(base)
             dirs[:] = sorted(d for d in dirs if d.lower() not in _IGNORED_DIRS and here / d != out and not _is_output(here / d))
             for name in sorted(files):
                 # Do not feed our own output back when it is mixed with the sources.
-                if _ignored(name) or _is_output(here / name) or (out and (here == out or out in here.parents)):
+                if _ignored(name) or _is_output(here / name):
                     continue
                 # A Markdown file needs no Markdown file next to it.
                 if out or not name.lower().endswith((".md", ".markdown")):
@@ -70,7 +76,7 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
         seen.add(source)
         if rel.lower() in taken:  # same name from another folder
             tag = hashlib.sha256(str(source.parent).encode()).hexdigest()[:6]
-            rel = f"{Path(rel).stem}-{tag}{Path(rel).suffix}"
+            rel = Path(rel).with_name(f"{Path(rel).stem}-{tag}{Path(rel).suffix}").as_posix()
         taken.add(rel.lower())
         jobs.append(Job(source, rel, rel, folder=(out / rel).parent if out else source.parent))
     return writer.assign(jobs)
@@ -219,7 +225,13 @@ class Runner:
             raise errors[0]
         ordered = [outcomes[rel] for rel in sorted(outcomes)]
         if ordered and out:
-            writer.write_index(out, ordered)
+            try:
+                writer.write_index(out, ordered)
+            except OSError as e:  # the documents are done: say what is missing, do not fail
+                message = f"The index cannot be written: {e.strerror or e}"
+                outcome = Outcome(writer.INDEX, Status.FAILED, error=message, error_code="index_not_written")
+                emit("finished", Job(out / writer.INDEX, writer.INDEX, writer.INDEX, folder=out), outcome)
+                ordered.append(outcome)
         return ordered
 
     def _one(self, job: Job, tmp: Path, todo: _Board, emit: Event, worker: _Worker | None) -> tuple[Outcome, _Worker | None]:
@@ -247,7 +259,10 @@ class Runner:
             return Outcome(job.label, status, error=str(e), error_code=e.code), worker
         except OSError as e:
             return Outcome(job.label, Status.FAILED, error=e.strerror or str(e), error_code="unreadable"), worker
-        target = str(job.target).removeprefix("\\\\?\\")
+        except Exception as e:  # a broken file must not stop the others
+            message = f"{type(e).__name__}: {' '.join(str(e).split())[:500]}"
+            return Outcome(job.label, Status.FAILED, error=message, error_code="conversion_error"), worker
+        target = plain_path(job.target)
         if state is Status.SKIPPED:
             warnings = [str(w) for w in header.get("warnings") or []]
             return Outcome(job.label, state, target, str(header.get("title", "")), ext, warnings=warnings), worker
