@@ -83,6 +83,7 @@ class Session:
         except Exception as e:
             self.error = ("failed_run", {"error": f"{type(e).__name__}: {e}"})
         finally:
+            self.force = False  # it overwrites edited files, so it must be chosen again for each run
             self.running = False
 
     def stop(self) -> None:

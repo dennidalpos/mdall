@@ -45,6 +45,26 @@ def test_convert_and_report(session, tmp_path):
     assert session.folder == tmp_path
 
 
+def test_force_lasts_one_run(session, tmp_path):
+    (tmp_path / "a.txt").write_text("uno", "utf-8")
+    session.add([str(tmp_path / "a.txt")])
+    session.start()
+    finish(session)
+    edited = (tmp_path / "a.md").read_text("utf-8") + "\nmia nota\n"
+    (tmp_path / "a.md").write_text(edited, "utf-8")
+    session.force = True
+    session.start()
+    finish(session)
+    assert session.count == {"ok": 1}
+    assert session.force is False
+    (tmp_path / "a.txt").write_text("due", "utf-8")
+    (tmp_path / "a.md").write_text(edited, "utf-8")
+    session.start()
+    finish(session)
+    assert session.count == {"conflict": 1}
+    assert (tmp_path / "a.md").read_text("utf-8") == edited
+
+
 def test_missing_source_and_empty_folder(session, tmp_path):
     (tmp_path / "a.txt").write_text("x", "utf-8")
     session.add([str(tmp_path / "a.txt")])
