@@ -5,6 +5,8 @@ Lavora tutto sul tuo PC: nessun file viene inviato in rete e nessun modello gene
 
 *[English summary below](#english)*
 
+> **Questa pagina descrive la versione 0.2.0, non ancora pubblicata.** Per la versione che scarichi oggi vale il [README della 0.1.4](https://github.com/dennidalpos/mdall/blob/v0.1.4/README.md).
+
 ## Installazione
 
 1. Scarica `mdall-…-setup.exe` dalla pagina [Releases](https://github.com/dennidalpos/mdall/releases).
@@ -56,7 +58,7 @@ Il `.md` ha lo stesso nome dell'originale. L'estensione resta in due casi:
 - **Il nome è già preso**, come per `offerta.pdf` e `offerta.docx`.
 - **Il file ha due estensioni note**: `report.txt.log` diventa sempre `report.txt.log.md`, perché `report.txt.md` può servire a `report.txt`.
 
-I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
+I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`. L'archivio risulta `ok`, ma non ha un `.md` proprio.
 
 Per rifare un documento usa `--force`, oppure cancella il `.md`.
 
@@ -114,7 +116,7 @@ Sistema anche i nomi usati fino alla 0.1.3:
 
 ## Limiti da conoscere
 
-- **Il parlato non viene trascritto.** Di audio e video restano solo i sottotitoli, interni o in un file `.srt` o `.vtt` accanto.
+- **Il parlato non viene trascritto.** Di audio e video restano solo i sottotitoli, interni o in un file `.srt` o `.vtt` accanto, con il tempo di ogni battuta.
 - **Le immagini non vengono descritte.** Viene letto solo il testo in file immagine e pagine PDF scansionate. Le immagini dentro i documenti Office non vengono lette né salvate: un avviso dice quante sono.
 - **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato. Nelle immagini poco chiare le parole illeggibili diventano `[?]`. Se la confidenza media è buona ma molte righe sono lette male, il testo resta com'è e un avviso dice di controllarlo. Lo stesso avviso compare se un secondo controllo trova almeno una riga circa di testo stampato saltata del tutto: le parole lette con buona confidenza vengono aggiunte in fondo al testo della pagina o dell'immagine, in un elenco a parte e fuori ordine, dove può finire anche qualche frammento di figura. Altre parole possono mancare ancora. Restano senza avviso le poche parole saltate, la scrittura a mano e il testo troppo piccolo o poco leggibile: controlla soprattutto diagrammi, schermate e colonne fitte.
 - **Le scansioni con testo già riconosciuto** dallo scanner o dal telefono mantengono quel testo, errori compresi, con un avviso. Scontrini e moduli vengono scritti riga per riga.
@@ -143,9 +145,11 @@ uv run python packaging/build.py
 
 Il motore è in `src/mdall/core`, un modulo per ogni famiglia di formati in `src/mdall/converters`. Per aggiungere un formato, scrivi un modulo con `convert(job, options, ext)` e registralo in `core/formats.py`.
 
+Per non toccare le impostazioni e i dati della versione installata, avvia le prove con `LOCALAPPDATA` su una cartella temporanea: i test lo fanno già.
+
 I test usano solo file generati dal codice: non aggiungere documenti reali, né testi o importi presi da questi.
 
-Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e invia `main`. Quando la CI è verde, invia un tag `v…`. GitHub prova l'installer e prepara una release in bozza: scrivi le note, prova l'installer su copie di file e pubblicala a mano. Non spostare un tag già inviato: per ogni correzione serve un nuovo numero.
+Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e invia `main`. Se il README ha in cima l'avviso di versione non pubblicata, toglilo prima del tag. Quando la CI è verde, invia un tag `v…`. GitHub prova l'installer e prepara una release in bozza: scrivi le note, prova l'installer su copie di file e pubblicala a mano. Non spostare un tag già inviato: per ogni correzione serve un nuovo numero.
 
 ## Licenza
 
@@ -154,6 +158,8 @@ Il codice è [MIT](LICENSE). L'installer include componenti di terze parti, tra 
 Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project/opendataloader-pdf), [Docling](https://github.com/docling-project/docling), [Tesseract](https://github.com/tesseract-ocr/tesseract), [PyAV](https://github.com/PyAV-Org/PyAV), [NiceGUI](https://nicegui.io/).
 
 ## English
+
+**This page describes version 0.2.0, not released yet.** For the current download, see the [README of 0.1.4](https://github.com/dennidalpos/mdall/blob/v0.1.4/README.md#english).
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
