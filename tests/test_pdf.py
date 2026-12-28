@@ -534,3 +534,164 @@ def test_spaced_scanner_layer_keeps_scanner_text(tmp_path):
     codes = {w.code for w in res.warnings}
     assert "scanner_text" in codes
     assert "ocr_used" not in codes
+
+
+def test_noisy_scanner_text_detection_and_fallback(tmp_path):
+    from mdall.converters import pdf
+    from mdall.core.models import Job, Options
+
+    clean = "Documento ufficiale del comune di esempio con importo pari a 120,00 euro pagati regolarmente " * 3
+    assert not pdf._noisy_scanner_text(clean)
+    noisy = (
+        "Documento ufficĪale del comune di esempİo con o999 importo pari a 7,0Q euro pagati "
+        "VerDi giallo blu scrisSe contaBile e 14,0Q codice K7777 nella via principale del centro "
+        "secondo il modulo numero 12345 compilato alle ore 22:x del giorno ab/04/28 senza errori"
+    )
+    assert pdf._noisy_scanner_text(noisy)
+
+    visible = [
+        "Documento ufficiale del comune di esempio",
+        "Importo totale dovuto pari a 120,50 euro",
+        "Pagamento ricevuto il 15 maggio 2026",
+        "Codice pratica numero 45678 senza errori",
+        "Verifica completata dal responsabile di sede",
+    ]
+    hidden_noisy = [
+        "Documento ufficĪale del comune di esempİo",
+        "Importo totale dovuto pari a 7,0Q euro",
+        "Pagamento ricevuto il ab/04/28 alle 22:x",
+        "Codice o999 pratica numero K7777 senza errori",
+        "Verifica VerDi scrisSe contaBile di sede",
+    ]
+    pdf_path = tmp_path / "noisy.pdf"
+    _make_scanner_pdf(pdf_path, visible, hidden_noisy)
+
+    job = Job(pdf_path, "noisy.pdf", "noisy.pdf")
+    res_std = pdf.convert(job, Options(ocr="standard"), "pdf")
+    assert "ocr_used" in {w.code for w in res_std.warnings}
+    assert "120,50" in res_std.markdown
+
+    # Deep mode always replaces hidden scanner text layer with RapidOCR.
+    res_deep = pdf.convert(job, Options(ocr="deep"), "pdf")
+    assert "ocr_used" in {w.code for w in res_deep.warnings}
+    assert "scanner_text" not in {w.code for w in res_deep.warnings}
+    assert "120,50" in res_deep.markdown
+    assert "ufficiale" in res_deep.markdown
+
+
+def test_deep_mode_forces_ocr_even_on_clean_scanner_layer(tmp_path):
+    from mdall.converters import pdf
+    from mdall.core.models import Job, Options
+
+    visible = [
+        "Testo stampato chiaramente sulla pagina di prova",
+        "Con valore corretto pari a 99,00 euro netti",
+        "Data emissione documento 10 marzo 2026",
+        "Riferimento interno pratica numero 77889",
+    ]
+    hidden_wrong_value = [
+        "Testo stampato chiaramente sulla pagina di prova",
+        "Con valore corretto pari a 11,00 euro netti",
+        "Data emissione documento 10 marzo 2026",
+        "Riferimento interno pratica numero 77889",
+    ]
+    pdf_path = tmp_path / "clean_layer_wrong_val.pdf"
+    _make_scanner_pdf(pdf_path, visible, hidden_wrong_value)
+    res_deep = pdf.convert(Job(pdf_path, pdf_path.name, pdf_path.name), Options(ocr="deep"), "pdf")
+    assert "ocr_used" in {w.code for w in res_deep.warnings}
+    assert "99,00" in res_deep.markdown
+
+
+def test_drop_empty_spacer_columns():
+    from mdall.converters.pdf_tables import _drop_empty_columns
+
+    sparse = "|Voce| | |Importo| | |\n|---|---|---|---|---|---|\n|Stipendio| | |1.500,00| | |\n|Premio| | |250,00| | |\n"
+    assert _drop_empty_columns(sparse) == ("|Voce|Importo|\n|---|---|\n|Stipendio|1.500,00|\n|Premio|250,00|\n")
+    full = "|A|B|\n|---|---|\n|1| |\n| |2|\n"
+    assert _drop_empty_columns(full) == full
+
+
+def test_centered_single_cell_header_keeps_grid_together():
+    from mdall.converters.pdf_tables import Cell, Line, grids
+
+    lines = [
+        Line(530.0, 10.0, [Cell(40, 80, "DATA"), Cell(120, 170, "ORA"), Cell(340, 410, "IMPORTO")]),
+        Line(524.5, 10.0, [Cell(230, 290, "CODICE")]),
+        Line(519.0, 10.0, [Cell(40, 85, "USCITA"), Cell(120, 175, "USCITA"), Cell(340, 405, "TOTALE")]),
+        Line(
+            503.0, 10.0, [Cell(40, 100, "2026-01-02"), Cell(120, 160, "09:15"), Cell(230, 290, "AB123"), Cell(340, 390, "12,50")]
+        ),
+        Line(
+            487.0, 10.0, [Cell(40, 100, "2026-01-03"), Cell(120, 160, "18:40"), Cell(230, 290, "AB123"), Cell(340, 390, "14,00")]
+        ),
+    ]
+    found = grids(lines)
+    assert len(found) == 1
+    assert found[0] == [
+        ["DATA USCITA", "ORA USCITA", "CODICE", "IMPORTO TOTALE"],
+        ["2026-01-02", "09:15", "AB123", "12,50"],
+        ["2026-01-03", "18:40", "AB123", "14,00"],
+    ]
+
+
+def test_multiline_header_merge_does_not_merge_numeric_rows():
+    from mdall.converters.pdf_tables import Cell, Line, grids
+
+    # Tight 2-line header merges with numeric row below.
+    with_header = [
+        Line(530.0, 10.0, [Cell(40, 100, "IMP."), Cell(160, 220, "QUOTA")]),
+        Line(518.0, 10.0, [Cell(40, 100, "LORDO"), Cell(160, 220, "NETTA")]),
+        Line(500.0, 10.0, [Cell(40, 100, "100,00"), Cell(160, 220, "80,00")]),
+        Line(484.0, 10.0, [Cell(40, 100, "200,00"), Cell(160, 220, "160,00")]),
+    ]
+    merged = grids(with_header)
+    assert len(merged) == 1
+    assert merged[0] == [
+        ["IMP. LORDO", "QUOTA NETTA"],
+        ["100,00", "80,00"],
+        ["200,00", "160,00"],
+    ]
+
+    # Rows containing digits must never be merged together.
+    numeric_rows = [
+        Line(530.0, 10.0, [Cell(40, 100, "2025"), Cell(160, 220, "10,00")]),
+        Line(518.0, 10.0, [Cell(40, 100, "2026"), Cell(160, 220, "20,00")]),
+        Line(506.0, 10.0, [Cell(40, 100, "2027"), Cell(160, 220, "30,00")]),
+        Line(494.0, 10.0, [Cell(40, 100, "2028"), Cell(160, 220, "40,00")]),
+    ]
+    unmerged = grids(numeric_rows)
+    assert len(unmerged) == 1
+    assert len(unmerged[0]) == 4
+
+
+def test_clean_tables_strips_breaks_and_drops_empty_rows_and_cols():
+    from mdall.converters.pdf_tables import _clean_tables
+
+    dirty = (
+        "|<br><br>Voce<br><br>Dettaglio<br>| |Importo<br/>|\n"
+        "|---|---|---|\n"
+        "| | | |\n"
+        "|Stipendio<br><br>base| |1.200,00<br><br>|\n"
+        "|   |   |   |\n"
+        "|Premio| |300,00|\n"
+    )
+    assert _clean_tables(dirty) == ("|Voce<br>Dettaglio|Importo|\n|---|---|\n|Stipendio<br>base|1.200,00|\n|Premio|300,00|\n")
+
+
+def test_dot_leader_toc_heading_is_removed():
+    import re
+
+    sample = "Indice\n\n- 1 Sede\n\n### .................. 2 ............ 2 ......... 3\n\n### 1. Introduzione...\n\n# - 1 Sede\n"
+    cleaned = re.sub(r"(?m)^#{1,6}[ \t]+(?:\.{3,}[ \t]*\d*[ \t]*)+$", "", sample)
+    assert "### .................." not in cleaned
+    assert "### 1. Introduzione..." in cleaned
+    assert "# - 1 Sede" in cleaned
+
+
+def test_standalone_br_lines_are_stripped_outside_tables():
+    import re
+
+    sample = "Testo prima\n\n<br><br>\n\n|A|B|\n|---|---|\n|x<br><br>y|z|\n\nDopo"
+    cleaned = re.sub(r"(?m)^(?:<br\s*/?>\s*)+$", "", sample)
+    assert "<br><br>\n\n|" not in cleaned
+    assert "|x<br><br>y|z|" in cleaned

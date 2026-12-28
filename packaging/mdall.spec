@@ -11,7 +11,7 @@ datas = [
     (str(root / "src/mdall/gui/mdall.ico"), "mdall/gui"),
     (str(root / "src/mdall/gui/style.css"), "mdall/gui"),
 ]
-for package in ("docling", "docling_core", "opendataloader_pdf", "latex2mathml", "docx", "pptx", "odfdo", "nicegui"):
+for package in ("docling", "docling_core", "opendataloader_pdf", "latex2mathml", "docx", "pptx", "odfdo", "nicegui", "rapidocr"):
     datas += collect_data_files(package)
 # Some libraries read their own version when they load.
 sys.path.insert(0, SPECPATH)
@@ -26,6 +26,7 @@ hidden = collect_submodules("mdall") + collect_submodules("docling.backend") + c
 # Docling loads these only when it meets the format, out of PyInstaller's sight.
 for package in ("odfdo", "oxmsg", "mailparser", "marko", "pylatexenc", "bs4", "latex2mathml", "openpyxl", "docx", "pptx"):
     hidden += collect_submodules(package)
+hidden += collect_submodules("rapidocr") + ["onnxruntime"]
 excludes = ["tkinter", "matplotlib", "reportlab", "pytest", "IPython", "setuptools", "PyInstaller"]
 
 

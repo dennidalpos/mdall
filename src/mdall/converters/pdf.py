@@ -58,7 +58,10 @@ def _layout(folder: Path, timeout: float) -> dict[int, str]:
     markdown = output.read_text("utf-8").translate(_LIGATURES)
     for entity, char in _ENTITIES:
         markdown = markdown.replace(entity, char)
-    pieces = _PAGE_RE.split(re.sub(r"\n{3,}", "\n\n", _IMAGE_RE.sub("", unbox_images(markdown))))
+    markdown = _IMAGE_RE.sub("", unbox_images(markdown))
+    markdown = re.sub(r"(?m)^[ \t]*(?:<br\s*/?>[ \t]*)+$", "", markdown)
+    markdown = re.sub(r"(?m)^#{1,6}[ \t]+(?:\.{3,}[ \t]*\d*[ \t]*)+$", "", markdown)
+    pieces = _PAGE_RE.split(re.sub(r"\n{3,}", "\n\n", markdown))
     return {int(number): text.strip() for number, text in zip(pieces[1::2], pieces[2::2], strict=True)}
 
 
@@ -96,6 +99,35 @@ def _image_share(page: pdfium.PdfPage) -> float:
         area = max(0.0, min(right, width) - max(left, 0)) * max(0.0, min(top, height) - max(bottom, 0))
         best = max(best, area / (width * height))
     return best
+
+
+_ALIEN_DIACRITICS = re.compile(r"[ĪÍİöäßüčšžłňřūāēōīįėęąśćźżĄĆĘŁŃÓŚŹŻ\u0300-\u036f]")
+_DIGIT_LETTER_NOISE = re.compile(r"\b(?:[oO]\d{3,}|\d+,\d{1,2}[A-Za-z]|[A-Za-z]\d{4}|\d{2}:[a-z]|[a-z]{2}/\d{2}/\d{2})\b")
+_ERRATIC_CAPS = re.compile(r"\b[a-z]{3,}[A-Z](?:[a-z]|\b)")
+
+
+def _noisy_scanner_text(text: str) -> bool:
+    """Detect common scanner-OCR corruption: alien diacritics, O/0/C/a digit noise, erratic mid-word caps."""
+    words_found = re.findall(r"[^\W_]+", text)
+    if len(words_found) < 20:
+        return False
+    alien = sum(1 for w in words_found if _ALIEN_DIACRITICS.search(w))
+    if alien >= 2 and alien / len(words_found) >= 0.01:
+        return True
+    digit_noise = len(_DIGIT_LETTER_NOISE.findall(text))
+    if digit_noise >= 2:
+        return True
+    caps_noise = len(_ERRATIC_CAPS.findall(text))
+    return caps_noise >= 3
+
+
+def _noise_count(text: str) -> int:
+    return (
+        len(_ALIEN_DIACRITICS.findall(text))
+        + len(_DIGIT_LETTER_NOISE.findall(text))
+        + len(_ERRATIC_CAPS.findall(text))
+        + sum(len(w) >= 15 for w in re.findall(r"[^\W\d_]+", text))
+    )
 
 
 def _glued(text: str) -> bool:
@@ -173,29 +205,58 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         if letters >= 20 and not broken and share > 0.8 and _hidden_text(page):
             raw_clean = _HYPHEN.sub("", text)
             replaced = False
-            if options.ocr != "off" and _glued(raw_clean):
+            mode = options.ocr_mode
+            if mode == "deep":
+                largest = max(page.get_size())
+                if largest > 0:
+                    scale = min(300 / 72, ocr.LARGEST / largest)
+                    image = page.render(scale=scale).to_pil()
+                    if image.convert("L").getextrema()[0] <= 200:
+                        read, missed, confidence, doubt = ocr.recognize(image, options, round(scale * 72))
+                        joined = "\n\n".join(filter(None, (read, missed)))
+                        if joined and confidence >= 50:
+                            ocr.note(result, f"page {number}", confidence, doubt)
+                            body = joined
+                            replaced = True
+            elif mode == "standard" and (_glued(raw_clean) or _noisy_scanner_text(raw_clean)):
                 largest = max(page.get_size())
                 if largest > 0:
                     scale = min(300 / 72, ocr.LARGEST / largest)
                     image = page.render(scale=scale).to_pil()
                     if image.convert("L").getextrema()[0] <= 200:
                         dpi = round(scale * 72)
-                        candidates = [
-                            ocr.recognize(image, options, dpi),
-                            ocr.recognize(ocr._flatten(image.convert("L")), options, dpi),
-                        ]
-                        read, missed, confidence, doubt = max(
-                            candidates,
-                            key=lambda c: len(re.findall(r"[^\W\d_]+", f"{c[0]} {c[1]}")) if c[2] >= ocr.LOW else 0,
-                        )
-                        joined = "\n\n".join(filter(None, (read, missed)))
-                        old_words = re.findall(r"[^\W\d_]+", raw_clean)
-                        new_words = re.findall(r"[^\W\d_]+", joined)
-                        old_glued = sum(len(w) >= 15 for w in old_words)
-                        new_glued = sum(len(w) >= 15 for w in new_words)
-                        if confidence >= ocr.LOW and len(new_words) > len(old_words) * 1.1 and new_glued < old_glued:
+                        old_words = len(re.findall(r"[^\W\d_]+", raw_clean))
+                        old_glued = sum(len(w) >= 15 for w in re.findall(r"[^\W\d_]+", raw_clean))
+                        old_noise = _noise_count(raw_clean)
+                        want_glued = _glued(raw_clean)
+                        want_noise = _noisy_scanner_text(raw_clean)
+
+                        def improves(
+                            cand: tuple[str, str, int, str],
+                            old_words: int = old_words,
+                            old_glued: int = old_glued,
+                            old_noise: int = old_noise,
+                            want_glued: bool = want_glued,
+                            want_noise: bool = want_noise,
+                        ) -> bool:
+                            text_c = "\n\n".join(filter(None, (cand[0], cand[1])))
+                            if cand[2] < ocr.LOW or not text_c:
+                                return False
+                            new_tokens = re.findall(r"[^\W\d_]+", text_c)
+                            new_glued = sum(len(w) >= 15 for w in new_tokens)
+                            return (want_glued and len(new_tokens) > old_words * 1.1 and new_glued < old_glued) or (
+                                want_noise and _noise_count(text_c) < old_noise
+                            )
+
+                        chosen = ocr.recognize(image, options, dpi)
+                        if not improves(chosen):
+                            alt = ocr.recognize(ocr._flatten(image.convert("L")), options, dpi)
+                            if improves(alt):
+                                chosen = alt
+                        if improves(chosen):
+                            read, missed, confidence, doubt = chosen
                             ocr.note(result, f"page {number}", confidence, doubt)
-                            body = joined
+                            body = "\n\n".join(filter(None, (read, missed)))
                             replaced = True
             if not replaced:
                 traced.append(number)

@@ -12,7 +12,6 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -20,9 +19,8 @@ from urllib.parse import quote, unquote
 import yaml
 
 from .. import __version__
-from . import formats, records
+from . import formats
 from .models import ConversionError, Job, Options, Result, Status
-from .records import Record
 from .resources import long_path
 
 # Until version 0.1.5 each file began with a header, and its pictures were in a folder beside it. In that folder:
@@ -239,6 +237,21 @@ def _is_from_elsewhere(path: Path, job: Job) -> bool:
     return _from_elsewhere(path, read_header(path)[0], job)
 
 
+def source_mtime_ns(job: Job, media: bool = False) -> int:
+    """The modification time to compare against an existing plain Markdown file."""
+    if job.source_mtime_ns > 0:
+        return job.source_mtime_ns
+    try:
+        mtime = long_path(job.source).stat().st_mtime_ns
+    except OSError:
+        return 0
+    if media:
+        for sidecar in sidecars(job.source):
+            with suppress(OSError):
+                mtime = max(mtime, long_path(sidecar).stat().st_mtime_ns)
+    return mtime
+
+
 def _whose(path: Path, job: Job) -> str:
     """Compare a Markdown file with a document. Empty if mdall did not make it from a document with this name, else:
     "own", "other" (the document is in another folder) or "unsure" (an earlier version did not write the folder)."""
@@ -298,12 +311,12 @@ def assign(jobs: list[Job]) -> list[Job]:
                 files = [p for p in long_path(folder).iterdir() if formats.extension_of(p.name) in formats.EXTENSIONS]
             except OSError:
                 files = []
-            files = [p.name for p in files if not (p.suffix.lower() == ".md" and is_ours(p))]
+            files = [p.name for p in files if p.suffix.lower() not in (".md", ".markdown")]
             near[folder] = Counter(base_of(name).lower() for name in files), {name.lower() for name in files}
         return near[folder]
 
     def taken(short: Path, job: Job) -> bool:
-        return short.exists() and _whose(short, job) not in ("own", "unsure")
+        return short.exists() and read_header(short)[0] is not None and _whose(short, job) not in ("own", "unsure")
 
     wanted = Counter(str(names(job)[0]).lower() for job in jobs)
     long_names = {str(names(job)[1]).lower() for job in jobs}
@@ -372,57 +385,47 @@ def _old_header(data: bytes) -> tuple[dict | None, bool]:
 
 
 def read_header(path: Path) -> tuple[dict | None, bool]:
-    """Return (what is known of the file, untouched). None if mdall did not write it.
-
-    A document without text has no file, but its name is taken: an archive keeps its folder by it."""
+    """Return (legacy header, untouched) if `path` was written by mdall <= 0.1.4, else (None, False)."""
     try:
         data = path.read_bytes()
-    except FileNotFoundError:
-        record = records.get(path)
-        return (record.about, True) if record and not record.sha256 else (None, False)
     except OSError:
         return None, False
-    record = records.get(path)
-    if record is None:
-        return _old_header(data)
-    digest = hashlib.sha256(data).hexdigest()
-    if digest == record.sha256:
-        return record.about, True
-    if digest == record.before:  # mdall was closed before the new text took its place: do it again
-        return record.about | {"fingerprint": ""}, True
-    old, untouched = _old_header(data)  # from a backup, or from a PC with an earlier version
-    if untouched:
-        return old, True
-    return (record.about, False) if record.sha256 else (old, False)
+    return _old_header(data)
 
 
 def _is_old(header: dict | None) -> bool:
     return "output_sha256" in (header or {})
 
 
-def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dict]:
-    """None: convert. SKIPPED: up to date. CONFLICT: would overwrite someone's text."""
+def check_existing(job: Job, mark: str, force: bool, media: bool = False) -> tuple[Status | None, dict]:
+    """None: convert. SKIPPED: up to date. CONFLICT: would overwrite a protected legacy file."""
     target = job.target
     if not target.exists():
-        # There was no text in it, and there is none now.
-        record = None if force else records.get(target)
-        same = record and not record.sha256 and record.about.get("fingerprint") == mark
-        return (Status.SKIPPED, record.about) if same else (None, {})
-    header, untouched = read_header(target)
-    # Not even with force: that is for our own files.
-    if _why_not_ours(header, job):
-        return Status.CONFLICT, {}
+        return None, {}
+    try:
+        data = target.read_bytes()
+    except OSError:
+        return None, {}
+    old, untouched = _old_header(data)
+    if old is not None:
+        # Not even with force: that is for our own files.
+        if _why_not_ours(old, job):
+            return Status.CONFLICT, {}
+        if force:
+            return None, {}
+        if not untouched or _touched(assets_of(target)):
+            return Status.CONFLICT, old
+        return None, old  # untouched legacy file: upgrade to plain text and clean .assets
     if force:
         return None, {}
-    if not untouched or (_is_old(header) and _touched(assets_of(target))):
-        # An edited file that is up to date has nothing to lose or to gain.
-        return (Status.SKIPPED if header.get("fingerprint") == mark else Status.CONFLICT), header
-    if header.get("fingerprint") == mark:
-        # The old file was in use when it had to go, or mdall was closed: do it again, as report.txt can need its name.
-        if _always_long(job.source.name) and any(_old_files(job, header.get("source_sha256", ""))):
-            return None, header
-        return Status.SKIPPED, header
-    return None, header
+    try:
+        target_mtime = target.stat().st_mtime_ns
+    except OSError:
+        return None, {}
+    src_mtime = source_mtime_ns(job, media)
+    if src_mtime > 0 and target_mtime >= src_mtime:
+        return Status.SKIPPED, {}
+    return None, {}
 
 
 def _why_not_ours(header: dict | None, job: Job) -> str:
@@ -473,21 +476,21 @@ def _drop_old_name(job: Job, source_hash: str) -> None:
     """The same document may have been written with the other name, when it had no namesake."""
     for path in list(_old_files(job, source_hash)):
         _patiently(path.unlink, True)
-        records.forget(path)
         shutil.rmtree(long_path(assets_of(path)), ignore_errors=True)
 
 
-def _check_again(job: Job, force: bool) -> tuple[dict | None, str]:
-    """Converting can take minutes, and meanwhile the user may have written in the Markdown file.
-    Return what is known of the file that will be replaced and, if nobody edited it, its hash."""
+def _check_again(job: Job, force: bool) -> dict | None:
+    """Converting can take minutes: keep a legacy <= 0.1.4 file if it is foreign or edited."""
     if not job.target.exists():
-        return None, ""
+        return None
     header, untouched = read_header(job.target)
+    if header is None:
+        return None
     if why := _why_not_ours(header, job):
         raise ConversionError("conflict", why)
     if not (untouched or force):
         raise ConversionError("conflict", "The Markdown file was edited, so it was kept")
-    return header, sha256(job.target) if untouched else ""
+    return header
 
 
 def replace_file(target: Path, data: bytes, ready: Callable[[], None] = lambda: None) -> None:
@@ -502,38 +505,33 @@ def replace_file(target: Path, data: bytes, ready: Callable[[], None] = lambda: 
         stage.unlink(missing_ok=True)
 
 
-def write(job: Job, result: Result, fmt: str, source_hash: str, mark: str, force: bool = False) -> tuple[Path | None, Status]:
+def write(
+    job: Job, result: Result, fmt: str, source_hash: str, mark: str, force: bool = False, media: bool = False
+) -> tuple[Path | None, Status]:
     """Write the text and nothing else. Without a text there is no file."""
     target = job.target
     warnings = [*job.warnings, *result.warnings]
     status = Status.PARTIAL if any(w.loss for w in warnings) else Status.OK
     body = result.markdown.replace("\r\n", "\n").replace("\r", "\n").strip()
     data = f"{body}\n".encode() if body else b""
-    about = {
-        "source": job.plain or job.label,
-        **({FOLDER_ID: folder_id(job)} if job.apart else {}),
-        "document": f"{job.home}/{job.source.name}",
-        "title": result.title or job.name,
-        "warnings": [str(w) for w in warnings],
-        "converter": f"mdall {__version__} ({result.converter})",
-        "converted_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "source_sha256": source_hash,
-        "fingerprint": mark,
-    }
     old: dict | None = None
 
-    def remember() -> None:
+    def check() -> None:
         nonlocal old
-        # An edited text can be replaced by the new one, not by nothing.
-        old, before = _check_again(job, force and bool(data))
-        records.put(target, Record(about, hashlib.sha256(data).hexdigest() if data else "", before))
+        # An edited legacy text can be replaced by the new one, not by nothing.
+        old = _check_again(job, force and bool(data))
 
     if data:
         target.parent.mkdir(parents=True, exist_ok=True)
-        replace_file(target, data, remember)
+        replace_file(target, data, check)
+        src_mtime = source_mtime_ns(job, media)
+        if src_mtime > 0:
+            with suppress(OSError):
+                if target.stat().st_mtime_ns < src_mtime:
+                    os.utime(target, ns=(src_mtime, src_mtime))
     else:
-        remember()
-        if target.exists():  # it had a text, or an earlier version wrote only the title
+        check()
+        if target.exists() and _is_old(old):  # never delete a plain .md file
             _patiently(target.unlink)
     if not _drop_pictures(job) and _is_old(old):
         result.warn("old_pictures_kept", f"{assets_of(target).name} was changed or is in use, so it was not deleted")

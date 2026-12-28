@@ -20,8 +20,46 @@ body { font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif; background
 /* Convert stays in sight when the list or a small window makes the column scroll. */
 .action { gap: 8px; position: sticky; bottom: 0; z-index: 1; width: 100%; padding: 6px 0 22px; background: inherit; }
 .filters { gap: 8px; }
-.filters .q-chip { margin: 0; border-radius: 6px; }
-.filters .q-chip:not(.q-chip--outline) { color: #fff; }
+.filters .q-chip { margin: 0; border-radius: 6px; font-weight: 500; }
+.status-badge {
+  border: 1px solid var(--st-border);
+  background: var(--st-bg) !important;
+  color: var(--st-fg) !important;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.status-chip {
+  border: 1px solid var(--st-border) !important;
+  background: var(--st-bg) !important;
+  color: var(--st-fg) !important;
+}
+.status-chip.status-active {
+  background: var(--st-fg) !important;
+  border-color: var(--st-fg) !important;
+  color: #fff !important;
+}
+.body--dark .status-chip.status-active { color: #161917 !important; }
+.status-ok          { --st-fg: #157347; --st-bg: #e6f4ec; --st-border: #8ec9a8; }
+.status-partial     { --st-fg: #a85a00; --st-bg: #fff4e5; --st-border: #ebb36a; }
+.status-failed      { --st-fg: #b02a37; --st-bg: #fdecec; --st-border: #e69aa1; }
+.status-conflict    { --st-fg: #6f42c1; --st-bg: #f3eeff; --st-border: #bda3eb; }
+.status-skipped     { --st-fg: #2b6cb0; --st-bg: #eaf3fc; --st-border: #94bde6; }
+.status-running     { --st-fg: #0b7285; --st-bg: #e3f7fa; --st-border: #7fcad6; }
+.status-unsupported { --st-fg: #495057; --st-bg: #f0f2f4; --st-border: #bcc3ca; }
+.status-cancelled   { --st-fg: #a61e4d; --st-bg: #fcebf1; --st-border: #e39bb5; }
+.status-queued      { --st-fg: #6c6558; --st-bg: #f4f2ee; --st-border: #c9c2b5; }
+.body--dark .status-ok          { --st-fg: #74d1a8; --st-bg: #183024; --st-border: #3a7558; }
+.body--dark .status-partial     { --st-fg: #f5b041; --st-bg: #362614; --st-border: #8c6222; }
+.body--dark .status-failed      { --st-fg: #ff8787; --st-bg: #3b1c1e; --st-border: #94444a; }
+.body--dark .status-conflict    { --st-fg: #c29ffa; --st-bg: #2a1f3d; --st-border: #6d4fa8; }
+.body--dark .status-skipped     { --st-fg: #7cc0f7; --st-bg: #192b3d; --st-border: #3e6f9e; }
+.body--dark .status-running     { --st-fg: #66d9e8; --st-bg: #132e33; --st-border: #2f7d8a; }
+.body--dark .status-unsupported { --st-fg: #adb5bd; --st-bg: #262b2e; --st-border: #5a636b; }
+.body--dark .status-cancelled   { --st-fg: #f783ac; --st-bg: #381a27; --st-border: #913f60; }
+.body--dark .status-queued      { --st-fg: #c4bdb0; --st-bg: #2b2924; --st-border: #6b6457; }
+.ocr-toggle { width: 100%; }
+.ocr-toggle .q-btn { flex: 1 1 0; }
 .path { overflow-wrap: anywhere; font-size: 13px; }
 .results .q-table tbody tr { cursor: default; }
 .results .q-table tbody tr:has(.file) { cursor: pointer; }

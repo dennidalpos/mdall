@@ -26,6 +26,7 @@ jobs:
           path: |
             vendor/jre
             vendor/tessdata
+            vendor/rapidocr
           key: vendor-${{ hashFiles('packaging/fetch_vendor.py') }}
       - run: uv sync --locked
       - run: uv run ruff check .
@@ -48,6 +49,7 @@ jobs:
           path: |
             vendor/jre
             vendor/tessdata
+            vendor/rapidocr
           key: vendor-${{ hashFiles('packaging/fetch_vendor.py') }}
       - run: uv sync --locked
       - name: Install Inno Setup

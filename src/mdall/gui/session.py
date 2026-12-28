@@ -18,6 +18,7 @@ from ..core.writer import replace_file
 from .i18n import TEXTS
 
 DONE = {s.value for s in Status}
+OCR_PROFILES = ("off", "standard", "deep")
 
 
 def settings_file() -> Path:
@@ -74,8 +75,8 @@ class TextFile:
 class Session:
     def __init__(self) -> None:
         self.sources: list[Path] = []
-        self.output: Path | None = None  # None: next to the originals
-        self.ocr = True
+        self.output: Path | None = None  # Always None in the GUI: save beside the originals
+        self.ocr_profile = "deep"
         self.force = False
         self.language: str | None = None
         self.rows: dict[str, dict] = {}
@@ -90,14 +91,18 @@ class Session:
     def _load(self) -> None:
         try:
             saved = json.loads(settings_file().read_text("utf-8"))
-            self.output = Path(saved["output"]) if saved["output"] else None
+            self.output = None
             self.language = saved["language"] if saved.get("language") in TEXTS else None
-            self.ocr = bool(saved.get("ocr", True))
+            profile = saved.get("ocr_profile")
+            if profile in OCR_PROFILES:
+                self.ocr_profile = profile
+            elif "ocr" in saved:
+                self.ocr_profile = "deep" if saved["ocr"] else "off"
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
     def save(self) -> None:
-        data = {"output": str(self.output) if self.output else None, "language": self.language, "ocr": self.ocr}
+        data = {"language": self.language, "ocr_profile": self.ocr_profile}
         try:
             settings_file().parent.mkdir(parents=True, exist_ok=True)
             settings_file().write_text(json.dumps(data, ensure_ascii=False), "utf-8")
@@ -109,22 +114,27 @@ class Session:
             if long_path(path).exists() and path not in self.sources:
                 self.sources.append(path)
 
+    def clear_results(self) -> None:
+        if not self.running:
+            self.rows.clear()
+            self.error = None
+
+    def clear_all(self) -> None:
+        if not self.running:
+            self.sources.clear()
+            self.rows.clear()
+            self.error = None
+
     def start(self) -> None:
         if self.running or not self.sources:
             return
         if gone := next((p for p in self.sources if not long_path(p).exists()), None):
             self.error = ("missing", {"path": str(gone)})
             return
-        try:
-            if self.output:
-                long_path(self.output).mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            self.error = ("bad_output", {"error": e.strerror or str(e)})
-            return
         self.rows.clear()
         self.running, self.stopping = True, False
-        self._runner = Runner(Options(ocr="auto" if self.ocr else "off", force=self.force))
-        self._thread = threading.Thread(target=self._run, args=(self._runner, list(self.sources), self.output), daemon=True)
+        self._runner = Runner(Options(ocr=self.ocr_profile, force=self.force))
+        self._thread = threading.Thread(target=self._run, args=(self._runner, list(self.sources), None), daemon=True)
         self._thread.start()
 
     def _run(self, runner: Runner, sources: list[Path], output: Path | None) -> None:
@@ -166,9 +176,14 @@ class Session:
 
     @property
     def folder(self) -> Path | None:
-        """The folder to open: the chosen one, or the one of the first result."""
+        """The folder to open: the one of the first result, or the first configured source folder."""
         first = next((r["output"] for r in self.rows.values() if r["output"]), None)
-        return self.output or (Path(first).parent if first else None)
+        if first:
+            return Path(first).parent
+        if self.sources:
+            source = self.sources[0]
+            return source if long_path(source).is_dir() else source.parent
+        return None
 
     @property
     def count(self) -> Counter[str]:

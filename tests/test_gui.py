@@ -48,8 +48,9 @@ def test_convert_and_report(session, tmp_path):
 
 
 def test_force_lasts_one_run(session, tmp_path):
-    (tmp_path / "a.txt").write_text("uno", "utf-8")
-    session.add([str(tmp_path / "a.txt")])
+    source = tmp_path / "a.txt"
+    source.write_text("uno", "utf-8")
+    session.add([str(source)])
     session.start()
     finish(session)
     edited = (tmp_path / "a.md").read_text("utf-8") + "\nmia nota\n"
@@ -59,12 +60,36 @@ def test_force_lasts_one_run(session, tmp_path):
     finish(session)
     assert session.count == {"ok": 1}
     assert session.force is False
-    (tmp_path / "a.txt").write_text("due", "utf-8")
-    (tmp_path / "a.md").write_text(edited, "utf-8")
+    assert (tmp_path / "a.md").read_text("utf-8") == "uno\n"
+    # Without force, an up-to-date .md is skipped.
     session.start()
     finish(session)
-    assert session.count == {"conflict": 1}
-    assert (tmp_path / "a.md").read_text("utf-8") == edited
+    assert session.count == {"skipped": 1}
+
+
+def test_clear_and_distinct_status_colors(session, tmp_path):
+    from mdall.gui import app
+
+    assert len(app.ORDER) == 9
+    assert set(app.COLORS) == set(app.ORDER)
+    assert len(set(app.COLORS.values())) == 9
+
+    source = tmp_path / "a.txt"
+    source.write_text("uno", "utf-8")
+    session.add([str(source)])
+    assert session.folder == tmp_path
+    session.start()
+    finish(session)
+    assert len(session.rows) == 1
+
+    session.clear_results()
+    assert session.rows == {} and session.sources == [source]
+
+    session.start()
+    finish(session)
+    assert len(session.rows) == 1
+    session.clear_all()
+    assert session.rows == {} and session.sources == [] and session.folder is None
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252", "utf-16"])
@@ -136,20 +161,28 @@ def test_file_changed_by_another_program_is_noticed(tmp_path):
     assert file.changed_outside()
 
 
-def test_text_saved_in_the_window_is_not_overwritten(session, tmp_path):
+def test_text_saved_in_the_window_is_skipped_until_source_is_newer(session, tmp_path):
+    import os
+
     source = tmp_path / "a.txt"
     source.write_text("uno", "utf-8")
     session.add([str(source)])
     session.start()
     finish(session)
+    target = tmp_path / "a.md"
     TextFile.open(session.rows["a.txt"]["output"]).save("uno, corretto\n")
-    for change, status in ((None, "skipped"), ("due", "conflict")):
-        if change:
-            source.write_text(change, "utf-8")
-        session.start()
-        finish(session)
-        assert session.count == {status: 1}
-    assert (tmp_path / "a.md").read_text("utf-8") == "uno, corretto\n"
+    session.start()
+    finish(session)
+    assert session.count == {"skipped": 1}
+    assert target.read_text("utf-8") == "uno, corretto\n"
+    # Updating the original to a newer timestamp triggers reconversion.
+    source.write_text("due", "utf-8")
+    newer = max(time.time(), target.stat().st_mtime) + 2.0
+    os.utime(source, (newer, newer))
+    session.start()
+    finish(session)
+    assert session.count == {"ok": 1}
+    assert target.read_text("utf-8") == "due\n"
 
 
 def test_missing_source_and_empty_folder(session, tmp_path):
@@ -165,12 +198,24 @@ def test_missing_source_and_empty_folder(session, tmp_path):
     assert session.error[0] == "nothing"
 
 
-def test_settings_survive(session, tmp_path):
-    assert session.output is None
-    session.language, session.ocr, session.output = "en", False, tmp_path / "out"
+def test_settings_survive_without_output_path(session, tmp_path):
+    import json
+
+    assert session.output is None and session.ocr_profile == "deep"
+    session.language, session.ocr_profile = "en", "standard"
     session.save()
+    saved = json.loads(module.settings_file().read_text("utf-8"))
+    assert saved == {"language": "en", "ocr_profile": "standard"}
     again = Session()
-    assert (again.language, again.ocr, again.output) == ("en", False, tmp_path / "out")
+    assert (again.language, again.ocr_profile, again.output) == ("en", "standard", None)
+
+    # Legacy settings with output path and boolean ocr migrate cleanly.
+    module.settings_file().write_text(json.dumps({"output": str(tmp_path / "legacy"), "language": "it", "ocr": False}), "utf-8")
+    migrated = Session()
+    assert (migrated.language, migrated.ocr_profile, migrated.output) == ("it", "off", None)
+    module.settings_file().write_text(json.dumps({"output": str(tmp_path / "legacy"), "language": "it", "ocr": True}), "utf-8")
+    migrated_on = Session()
+    assert (migrated_on.language, migrated_on.ocr_profile, migrated_on.output) == ("it", "deep", None)
 
 
 @pytest.mark.parametrize(
@@ -208,16 +253,14 @@ def test_session_supports_long_paths(session, tmp_path):
     source = deep / "nota.txt"
     long_path(deep).mkdir(parents=True, exist_ok=True)
     long_path(source).write_text("contenuto lungo", "utf-8")
-    out = deep / "uscita"
     assert len(str(source)) > 260
 
     session.add([str(source)])
     assert session.sources == [source]
-    session.output = out
     session.start()
     finish(session)
     assert session.count == {"ok": 1}
-    assert long_path(out / "nota.md").read_text("utf-8") == "contenuto lungo\n"
+    assert long_path(deep / "nota.md").read_text("utf-8") == "contenuto lungo\n"
 
 
 def test_open_row_ignores_missing_id(monkeypatch):

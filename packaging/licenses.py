@@ -22,7 +22,8 @@ Licence text: https://www.gnu.org/licenses/gpl-3.0.txt
 OTHER BUNDLED COMPONENTS
 Java runtime: Eclipse Temurin 21, GPL 2 with Classpath Exception, https://adoptium.net
               (texts in _internal/vendor/jre/legal)
-Text recognition data: tessdata_fast 4.1.0, Apache 2.0, https://github.com/tesseract-ocr/tessdata_fast
+Text recognition data: tessdata_best 4.1.0, Apache 2.0, https://github.com/tesseract-ocr/tessdata_best
+Deep OCR models: RapidOCR / PaddleOCR PP-OCRv6, PP-OCRv5 & PP-OCRv4, Apache 2.0, https://github.com/RapidAI/RapidOCR
 Python: PSF licence, https://docs.python.org/3/license.html
 """
 

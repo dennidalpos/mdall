@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from ..core.models import ConversionError, Options, Result
 from ..core.resources import tessdata
@@ -180,11 +180,44 @@ def _clear(image: Image.Image, languages: str, dpi: int, sauvola: bool = False) 
         _configure(engine, False)
 
 
+def _is_color(image: Image.Image) -> bool:
+    """Whether an RGB image has enough saturation for channel splitting to help."""
+    if image.mode != "RGB":
+        return False
+    small = image.reduce(max(1, min(image.size) // 100))
+    rgb = small.tobytes()
+    if not rgb:
+        return False
+    diffs = 0
+    pixels = len(rgb) // 3
+    for i in range(0, len(rgb), 3):
+        r, g, b = rgb[i], rgb[i + 1], rgb[i + 2]
+        if max(r, g, b) - min(r, g, b) >= 24:
+            diffs += 1
+    return diffs > pixels * 0.03
+
+
+def _channel_extremes(image: Image.Image) -> tuple[Image.Image, Image.Image]:
+    """Return (max_channel, min_channel) grayscale views of an RGB image.
+
+    max_channel drops colored security patterns/highlighters behind dark ink.
+    min_channel darkens colored text (e.g. orange/red headings) on light paper.
+    """
+    r, g, b = image.split()
+    hi = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    lo = ImageChops.darker(ImageChops.darker(r, g), b)
+    return hi, lo
+
+
 def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, str, int, str]:
     """Return (text, words found only by a second look, confidence 0-100, what is wrong with a part of the text, or "").
 
     The place of the words of the second look in the text is not known: they go after it.
     """
+    if options.ocr_mode == "deep":
+        from . import ocr_deep
+
+        return ocr_deep.recognize(image, options, dpi)
     if image.mode in ("RGBA", "LA", "P"):
         image = image.convert("RGBA")
         image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
@@ -194,7 +227,11 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
         if high > low:
             scale = 255 / (high - low)
             image = image.point(lambda value: value * scale - low * scale)
-    image = ImageOps.grayscale(image)
+    color_rgb = image.convert("RGB") if image.mode in ("RGB", "CMYK") else None
+    if color_rgb and max(color_rgb.size) > LARGEST:
+        color_rgb.thumbnail((LARGEST, LARGEST))
+    use_color = color_rgb is not None and _is_color(color_rgb)
+    image = ImageOps.grayscale(color_rgb if color_rgb is not None else image)
     if max(image.size) > LARGEST:
         image.thumbnail((LARGEST, LARGEST))
     dpi = dpi if 70 <= dpi <= 1200 else 200
@@ -202,12 +239,23 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     try:
         text, confidence = _read(image, options.languages, dpi)
         if confidence >= LOW:
+            # Upscale only small grayscale screenshots/flyers, never dropping characters.
+            if min(image.size) < 700 and confidence < 82 and max(image.size) * 2 <= ENLARGED:
+                up2 = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS)
+                cand_text, cand_conf = _read(up2, options.languages, dpi)
+                orig_chars = len("".join(text.split()))
+                cand_chars = len("".join(cand_text.split()))
+                if cand_conf >= confidence + 3 and cand_chars >= orig_chars:
+                    text, confidence = cand_text, cand_conf
+                    image = up2
+                else:
+                    _read(image, options.languages, dpi)  # keep iterator aligned with winning image
             # The text stays whole: with a good mean, even the doubtful lines are often right.
             if _patchy(options.languages):
                 candidates: list[tuple[Image.Image, bool]] = [(image, True), (_flatten(image), False)]
-                if max(image.size) * 2 <= ENLARGED:
+                if min(image.size) < 1000 and max(image.size) * 2 <= ENLARGED:
                     up2 = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS)
-                    candidates += [(up2, True), (_flatten(up2), False)]
+                    candidates.append((up2, False))
                 best_cand: tuple[str, int, bool, float] | None = None
                 for cand_img, cand_sauv in candidates:
                     cand_text, cand_conf = _read(cand_img, options.languages, dpi, cand_sauv)
@@ -215,7 +263,12 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
                     cand_score = _score(cand_text, cand_conf)
                     if best_cand is None or cand_score > best_cand[3]:
                         best_cand = (cand_text, cand_conf, cand_patchy, cand_score)
-                if best_cand and best_cand[1] >= confidence + 8 and _words(best_cand[0]) >= _words(text) * 0.85:
+                if (
+                    best_cand
+                    and best_cand[1] >= confidence + 8
+                    and _words(best_cand[0]) >= _words(text) * 0.85
+                    and len("".join(best_cand[0].split())) >= len("".join(text.split())) * 0.90
+                ):
                     return (
                         best_cand[0],
                         "",
@@ -230,9 +283,14 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
         best_img, best_sauv, best_text, best_conf, best_patchy = image, False, text, confidence, True
         best_score = _score(text, confidence)
 
-        def try_cand(cand_img: Image.Image, cand_sauv: bool) -> None:
+        def try_cand(cand_img: Image.Image, cand_sauv: bool, min_char_ratio: float = 0.0) -> None:
             nonlocal best_img, best_sauv, best_text, best_conf, best_patchy, best_score
             cand_text, cand_conf = _read(cand_img, options.languages, dpi, cand_sauv)
+            if min_char_ratio > 0:
+                orig_chars = len("".join(best_text.split()))
+                cand_chars = len("".join(cand_text.split()))
+                if orig_chars > 0 and cand_chars < orig_chars * min_char_ratio:
+                    return
             cand_patchy = _patchy(options.languages) if cand_conf >= LOW else True
             cand_score = _score(cand_text, cand_conf)
             if cand_score > best_score:
@@ -245,13 +303,24 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
                     cand_score,
                 )
 
+        # 1. Try flattened and Sauvola (2 fast passes). Guard against binarization dropping characters.
         flat = _flatten(image)
-        try_cand(image, True)
-        try_cand(flat, False)
-        try_cand(flat, True)
+        try_cand(flat, False, min_char_ratio=0.90)
+        if best_conf < LOW or best_patchy:
+            try_cand(image, True, min_char_ratio=0.90)
+        if best_conf >= LOW and not best_patchy:
+            return best_text, "", best_conf, ""
 
+        # 2. For colored docs, try max-channel flattened (guarded so colored text is not dropped).
+        if use_color and color_rgb is not None:
+            max_ch, _ = _channel_extremes(color_rgb)
+            try_cand(_flatten(max_ch), False, min_char_ratio=0.90)
+        if best_conf >= LOW and not best_patchy:
+            return best_text, "", best_conf, ""
+
+        # 3. Only try rotations when genuinely unreadable (< 55), not upright 60%+ scans.
         upright = image
-        if best_conf < LOW:
+        if best_conf < 55:
             rot_conf = confidence
             rot_score = _score(text, confidence)
             for angle in (90, 270, 180):
@@ -287,20 +356,17 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
                             ft_score,
                         )
             if upright is not image:
-                flat_up = _flatten(upright)
-                try_cand(upright, True)
-                try_cand(flat_up, False)
-                try_cand(flat_up, True)
+                try_cand(_flatten(upright), False)
 
-        for scale in (2, 3):
-            if max(upright.size) * scale <= ENLARGED:
-                larger = upright.resize((upright.width * scale, upright.height * scale), Image.Resampling.LANCZOS)
-                try_cand(larger, False)
-                if scale == 2 and best_conf < 80:
-                    try_cand(larger, True)
-                    flat_larger = _flatten(larger)
-                    try_cand(flat_larger, False)
-                    try_cand(flat_larger, True)
+        # 4. Capped upscaling: 2x when < LOW, flat 2x only if < 60, 3x only if < 55.
+        if best_conf < LOW and max(upright.size) * 2 <= ENLARGED:
+            larger = upright.resize((upright.width * 2, upright.height * 2), Image.Resampling.LANCZOS)
+            try_cand(larger, False)
+            if best_conf < 60:
+                try_cand(_flatten(larger), False)
+        if best_conf < 55 and max(upright.size) * 3 <= ENLARGED:
+            larger = upright.resize((upright.width * 3, upright.height * 3), Image.Resampling.LANCZOS)
+            try_cand(larger, False)
 
         if best_conf < USELESS or best_score == 0:
             return "", "", best_conf, ""

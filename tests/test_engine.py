@@ -3,10 +3,12 @@
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from conftest import convert
 from typer.testing import CliRunner
 
 from mdall import cli
-from mdall.core import Options, Outcome, Runner, Status, archives, records, writer
+from mdall.core import Options, Outcome, Runner, Status, archives, writer
 from mdall.core import runner as runner_module
 from mdall.core.archives import safe_name
 from mdall.core.models import ConversionError, Result
@@ -31,57 +33,63 @@ def only(converted):
     return outcome
 
 
-def test_second_run_skips_then_follows_changes(tmp_path):
-    (tmp_path / "a.txt").write_text("uno", "utf-8")
+def _make_newer(path: Path, than: Path) -> None:
+    newer = max(time.time(), than.stat().st_mtime) + 2.0
+    os.utime(path, (newer, newer))
+
+
+def test_second_run_skips_then_follows_changes(tmp_path, app_data):
+    source = tmp_path / "a.txt"
+    source.write_text("uno", "utf-8")
     target = tmp_path / "a.md"
     assert only(convert(tmp_path)).status == "ok"
+    assert not (app_data / "mdall" / "files.db").exists()
     before = target.read_bytes()
     assert only(convert(tmp_path)).status == "skipped"
     assert target.read_bytes() == before
-    (tmp_path / "a.txt").write_text("due", "utf-8")
+    source.write_text("due", "utf-8")
+    _make_newer(source, target)
     assert only(convert(tmp_path)).status == "ok"
     assert "due" in target.read_text("utf-8")
+    assert not (app_data / "mdall" / "files.db").exists()
 
 
-def test_edited_and_foreign_files_are_kept(tmp_path):
-    (tmp_path / "a.txt").write_text("uno", "utf-8")
+def test_plain_markdown_uses_mtime_and_force(tmp_path):
+    source = tmp_path / "a.txt"
+    source.write_text("uno", "utf-8")
     convert(tmp_path)
     target = tmp_path / "a.md"
     target.write_text(target.read_text("utf-8") + "\nmia nota", "utf-8")
+    # Plain .md is newer than source -> skipped without force.
     assert only(convert(tmp_path)).status == "skipped"
-    (tmp_path / "a.txt").write_text("due", "utf-8")
-    assert only(convert(tmp_path)).status == "conflict"
     assert "mia nota" in target.read_text("utf-8")
-    assert only(convert(tmp_path, force=True)).status == "ok"
-    records.forget(target)  # as if mdall had never written it
-    target.write_text("file di altri", "utf-8")
-    assert only(convert(tmp_path, force=True)).output == str(tmp_path / "a.txt.md")
-    assert target.read_text("utf-8") == "file di altri"
-    records.forget(tmp_path / "a.txt.md")
-    (tmp_path / "a.txt.md").write_text("anche questo", "utf-8")
-    assert only(convert(tmp_path)).status == "conflict"
+    # With force -> overwritten in place (never creates a.txt.md).
+    done = only(convert(tmp_path, force=True))
+    assert done.status == "ok" and done.output == str(target)
+    assert target.read_text("utf-8") == "uno\n"
+    # When source is newer -> reconverted in place.
+    source.write_text("due", "utf-8")
+    _make_newer(source, target)
+    done = only(convert(tmp_path))
+    assert done.status == "ok" and done.output == str(target)
+    assert target.read_text("utf-8") == "due\n"
 
 
 def tree(folder):
     return {p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else None for p in folder.rglob("*")}
 
 
-@pytest.mark.parametrize("force", [False, True])
-def test_foreign_markdown_is_never_overwritten(tmp_path, force):
-    (tmp_path / "a.txt").write_text("uno", "utf-8")
-    for name in ("a.md", "a.txt.md"):
-        (tmp_path / name).write_text("di altri", "utf-8")
-    before = tree(tmp_path)
-    assert only(convert(tmp_path / "a.txt", force=force)).status == "conflict"
-    assert tree(tmp_path) == before
-
-
-def test_foreign_markdown_that_appears_while_converting_is_kept(tmp_path):
-    (tmp_path / "a.txt").write_text("uno", "utf-8")
-    (job,) = plan([tmp_path / "a.txt"], None)
-    (tmp_path / "a.md").write_text("di altri", "utf-8")
-    assert convert_job(job, Options(force=True), "0", "0").status == "conflict"
-    assert (tmp_path / "a.md").read_text("utf-8") == "di altri"
+def test_stateless_overwrites_plain_markdown_on_force_and_skips_when_newer(tmp_path):
+    source = tmp_path / "a.txt"
+    source.write_text("uno", "utf-8")
+    target = tmp_path / "a.md"
+    target.write_text("di altri", "utf-8")
+    _make_newer(target, source)
+    assert only(convert(source)).status == "skipped"
+    assert target.read_text("utf-8") == "di altri"
+    done = only(convert(source, force=True))
+    assert done.status == "ok" and done.output == str(target)
+    assert target.read_text("utf-8") == "uno\n"
 
 
 def job_of(source, out=None):
@@ -105,13 +113,14 @@ def doc(tmp_path):
 
 
 @pytest.mark.parametrize("force", [False, True])
-def test_markdown_edited_while_converting_is_kept(doc, force):
-    job = made(doc)
-    job.target.write_text("testo\nmia nota", "utf-8")
+def test_legacy_markdown_edited_while_converting_is_kept(doc, force):
+    old = older.of(doc, "doc.md")
+    old.write_text(old.read_text("utf-8") + "\nmia nota", "utf-8")
+    job = job_of(doc)
     now = tree(doc.parent)
     if force:
         assert convert_job(job, Options(force=True), "1", "1").status == "ok"
-        assert "mia nota" not in job.target.read_text("utf-8")
+        assert "mia nota" not in old.read_text("utf-8")
     else:
         assert convert_job(job, Options(), "1", "1").status == "conflict"
         assert tree(doc.parent) == now
@@ -149,85 +158,26 @@ def test_without_a_text_there_is_no_file(mixed, name):
     assert not (mixed.source / name).with_suffix(".md").exists()
 
 
-def test_document_without_text_is_not_read_again(tmp_path):
-    source = tmp_path / "in"
-    samples.build(source)
-    first = only(convert(source / "muta.mp4"))
-    again = only(convert(source / "muta.mp4"))
-    assert (again.status, again.output, again.warnings) == ("skipped", None, first.warnings)
-    assert only(convert(source / "muta.mp4", force=True)).status == "partial"
-
-
-def test_text_that_is_gone_from_the_document(doc):
+def test_empty_result_does_not_delete_plain_markdown(doc):
     job = made(doc)
     assert writer.write(job, Result("", "test"), "txt", "1", "1") == (None, "ok")
-    assert not job.target.exists() and writer.check_existing(job, "1", False)[0] == "skipped"
-    # But not what the user wrote, not even with force: there would be nothing in its place.
-    made(doc)
-    job.target.write_text("mia nota", "utf-8")
+    assert job.target.exists() and job.target.read_text("utf-8") == "testo\n"
+    # An untouched legacy <= 0.1.4 file is removed if the document now has no text.
+    old = older.of(doc, "doc.md")
+    assert writer.write(job, Result("", "test"), "txt", "1", "1") == (None, "ok")
+    assert not old.exists()
+    # An edited legacy file is kept even with force when the new text is empty.
+    old = older.of(doc, "doc.md")
+    old.write_text(old.read_text("utf-8") + "mia nota", "utf-8")
     with pytest.raises(ConversionError, match="edited"):
         writer.write(job, Result("", "test"), "txt", "1", "1", True)
-    assert job.target.read_text("utf-8") == "mia nota"
+    assert "mia nota" in old.read_text("utf-8")
 
 
-def test_data_of_files_that_are_gone_are_removed(tmp_path, monkeypatch):
-    for name in ("a.txt", "b.txt"):
-        (tmp_path / name).write_text(name, "utf-8")
-    convert(tmp_path)
-    kept, gone = tmp_path / "a.md", tmp_path / "b.md"
-    assert records.get(kept) and records.get(gone)
-    (tmp_path / "b.txt").unlink()
-    gone.unlink()
-    # Another drive may only be unplugged.
-    records.forget_missing([Path("Q:/altro")])
-    assert records.get(gone)
-    convert(tmp_path)
-    assert records.get(kept) and not records.get(gone)
-    # The same for a document without text: it goes when the document does.
-    empty = tmp_path / "vuoto.txt"
-    empty.write_text(" ", "utf-8")
-    convert(tmp_path)
-    records.forget_missing([tmp_path])
-    assert records.get(tmp_path / "vuoto.md")
-    empty.unlink()
-    records.forget_missing([tmp_path])
-    assert not records.get(tmp_path / "vuoto.md")
-
-
-def test_without_the_data_a_file_counts_as_not_ours(doc, app_data):
-    target = made(doc).target
-    (app_data / "mdall" / "files.db").write_bytes(b"not a database" * 100)
-    before = target.read_bytes()
-    assert job_of(doc).target.name == "doc.txt.md"
-    # The damaged file is set aside, and new data can be written.
-    assert made(doc).target.name == "doc.txt.md"
-    assert target.read_bytes() == before
-    assert writer.read_header(doc.with_name("doc.txt.md"))[1]
-    assert (app_data / "mdall" / "files.damaged").exists()
-
-
-def test_data_that_cannot_be_written(doc, monkeypatch, tmp_path):
-    (tmp_path / "file").write_text("x", "utf-8")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "file"))
-    done = convert_job(job_of(doc), Options(), "0", "0")
-    assert (done.status, done.error_code) == ("failed", "data_not_writable")
-    assert [p.name for p in doc.parent.iterdir()] == ["doc.txt"]
-
-
-def test_closed_between_the_data_and_the_file(doc, monkeypatch):
-    job = made(doc)
-
-    def closed(*_):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(writer, "_patiently", closed)
-        with pytest.raises(KeyboardInterrupt):
-            made(doc, "nuovo", "1")
-    # The old text is still there. It is not taken for an edited one, and the document is converted again.
-    assert job.target.read_text("utf-8") == "testo\n"
-    assert writer.check_existing(job, "1", False)[0] is None
-    assert made(doc, "nuovo", "1").target.read_text("utf-8") == "nuovo\n"
+def test_no_database_is_created_in_appdata(tmp_path, app_data):
+    (tmp_path / "a.txt").write_text("uno", "utf-8")
+    assert only(convert(tmp_path)).status == "ok"
+    assert not (app_data / "mdall" / "files.db").exists()
 
 
 @pytest.mark.parametrize("force", [False, True])
@@ -358,15 +308,19 @@ def test_namesakes_keep_the_extension(tmp_path):
     # The namesake counts even when only one of the two is converted.
     assert only(convert(tmp_path / "a.csv")).output == str(tmp_path / "a.csv.md")
     convert(tmp_path)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.csv", "a.csv.md", "a.txt", "a.txt.md"]
+    # Without files.db, plain a.md is kept alongside the new namesake outputs.
+    assert {"a.csv", "a.csv.md", "a.txt", "a.txt.md"} <= {p.name for p in tmp_path.iterdir()}
     assert {o.status for o in convert(tmp_path).outcomes.values()} == {"skipped"}
 
 
-def test_markdown_sources_are_left_alone(tmp_path):
-    (tmp_path / "note.md").write_text("# Mie note", "utf-8")
-    (tmp_path / "note.txt").write_text("altro", "utf-8")
-    assert only(convert(tmp_path)).output == str(tmp_path / "note.txt.md")
-    assert (tmp_path / "note.md").read_text("utf-8") == "# Mie note"
+def test_markdown_sources_are_not_converted_beside_originals(tmp_path):
+    note = tmp_path / "note.md"
+    note.write_text("# Mie note", "utf-8")
+    assert plan([tmp_path], None) == []
+    other = tmp_path / "altro.txt"
+    other.write_text("altro", "utf-8")
+    assert [j.source.name for j in plan([tmp_path], None)] == ["altro.txt"]
+    assert note.read_text("utf-8") == "# Mie note"
 
 
 def test_chosen_folder_gets_the_tree_and_nothing_else(tmp_path):

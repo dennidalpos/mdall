@@ -92,11 +92,22 @@ def _columns(block: list[Line]) -> list[tuple[float, float]]:
 def grids(lines: list[Line]) -> list[list[list[str]]]:
     """Runs of at least three lines whose cells line up in columns."""
     blocks: list[list[Line]] = [[]]
-    for line in lines:
+    for idx, line in enumerate(lines):
         previous = blocks[-1][-1] if blocks[-1] else None
-        if len(line.cells) < 2 or (previous and previous.y - line.y > 3 * line.size):
+        next_line = lines[idx + 1] if idx + 1 < len(lines) else None
+        centered_header = (
+            len(line.cells) == 1
+            and len(line.cells[0].text) <= 30
+            and previous is not None
+            and len(previous.cells) >= 2
+            and next_line is not None
+            and len(next_line.cells) >= 2
+            and previous.y - line.y <= 1.8 * line.size
+            and line.y - next_line.y <= 1.8 * line.size
+        )
+        if (len(line.cells) < 2 and not centered_header) or (previous and previous.y - line.y > 3 * line.size):
             blocks.append([])
-        if len(line.cells) >= 2:
+        if len(line.cells) >= 2 or centered_header:
             blocks[-1].append(line)
     found = []
     for block in blocks:
@@ -115,6 +126,17 @@ def grids(lines: list[Line]) -> list[list[list[str]]]:
         texts = [t for row in rows for t in row if t]
         if sum(map(len, texts)) / len(texts) > 40:  # columns of prose, not a table
             continue
+        if len(block) >= 4:
+            for k in (3, 2):
+                if k >= len(rows):
+                    continue
+                tight = all(block[i].y - block[i + 1].y <= 1.45 * block[i].size for i in range(k - 1))
+                header_no_digits = not any(re.search(r"\d", cell) for row in rows[:k] for cell in row if cell)
+                data_has_digit = any(re.search(r"\d", cell) for cell in rows[k] if cell)
+                if tight and header_no_digits and data_has_digit:
+                    merged = [" ".join(rows[i][col] for i in range(k) if rows[i][col]).strip() for col in range(len(columns))]
+                    rows = [merged, *rows[k:]]
+                    break
         found.append(rows)
     return found
 
@@ -292,6 +314,86 @@ def _in_tables(markdown: str, rows: list[list[str]]) -> bool:
     return sum(squeeze(t) in lines for t in texts) >= 0.6 * len(texts)
 
 
+def _drop_empty_columns(markdown: str) -> str:
+    """Drop columns that are completely empty in every non-separator row of a Markdown table."""
+
+    def clean(match: re.Match[str]) -> str:
+        raw_block = match[0]
+        trailing = "\n" if raw_block.endswith("\n") else ""
+        lines = raw_block.rstrip("\n").split("\n")
+        if len(lines) < 2:
+            return raw_block
+        parsed: list[list[str]] = []
+        for line in lines:
+            stripped = line.strip()
+            if not (stripped.startswith("|") and stripped.endswith("|")):
+                return raw_block
+            parsed.append(re.split(r"(?<!\\)\|", stripped[1:-1]))
+        ncols = len(parsed[0])
+        if ncols <= 1 or any(len(row) != ncols for row in parsed):
+            return raw_block
+        sep = parsed[1]
+        if not all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in sep):
+            return raw_block
+        data_rows = [row for idx, row in enumerate(parsed) if idx != 1]
+        keep = [col for col in range(ncols) if any(row[col].strip() for row in data_rows)]
+        if not keep or len(keep) == ncols:
+            return raw_block
+        rebuilt_lines = ["|" + "|".join(row[col] for col in keep) + "|" for row in parsed]
+        return "\n".join(rebuilt_lines) + trailing
+
+    return _TABLE.sub(clean, markdown)
+
+
+def _clean_cell_breaks(cell: str) -> str:
+    lead = " " if cell.startswith(" ") else ""
+    trail = " " if cell.endswith(" ") else ""
+    inner = cell.strip()
+    if not inner:
+        return cell
+    inner = re.sub(r"^(?:<br\s*/?>\s*)+", "", inner, flags=re.IGNORECASE)
+    inner = re.sub(r"(?:\s*<br\s*/?>)+$", "", inner, flags=re.IGNORECASE)
+    inner = re.sub(r"(?:<br\s*/?>\s*){2,}", "<br>", inner, flags=re.IGNORECASE)
+    if not inner:
+        return lead if lead and not trail else (" " if lead and trail else "")
+    return f"{lead}{inner}{trail}"
+
+
+def _clean_tables(markdown: str) -> str:
+    """Clean cell line breaks, drop empty data rows, and drop completely empty columns."""
+
+    def clean(match: re.Match[str]) -> str:
+        raw_block = match[0]
+        trailing = "\n" if raw_block.endswith("\n") else ""
+        lines = raw_block.rstrip("\n").split("\n")
+        if len(lines) < 2:
+            return raw_block
+        parsed: list[list[str]] = []
+        for line in lines:
+            stripped = line.strip()
+            if not (stripped.startswith("|") and stripped.endswith("|")):
+                return raw_block
+            parsed.append(re.split(r"(?<!\\)\|", stripped[1:-1]))
+        ncols = len(parsed[0])
+        if ncols < 1 or any(len(row) != ncols for row in parsed):
+            return raw_block
+        if not all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in parsed[1]):
+            return raw_block
+        cleaned_rows: list[list[str]] = []
+        for idx, row in enumerate(parsed):
+            if idx == 1:
+                cleaned_rows.append(row)
+                continue
+            new_row = [_clean_cell_breaks(cell) for cell in row]
+            if idx >= 2 and not any(cell.strip() for cell in new_row):
+                continue
+            cleaned_rows.append(new_row)
+        rebuilt_lines = ["|" + "|".join(row) + "|" for row in cleaned_rows]
+        return "\n".join(rebuilt_lines) + trailing
+
+    return _drop_empty_columns(_TABLE.sub(clean, markdown))
+
+
 def rebuild(markdown: str, lines: list[Line]) -> tuple[str, int, int]:
     """Return (markdown, tables rebuilt, tables left as plain text)."""
     done = doubts = 0
@@ -322,4 +424,5 @@ def rebuild(markdown: str, lines: list[Line]) -> tuple[str, int, int]:
     done += split
     # Several cells of one row with line breaks: probably more rows merged into one.
     doubts += any(line.startswith("|") and len(re.findall(r"<br>[^|]*\|", line)) >= 2 for line in markdown.split("\n"))
+    markdown = _clean_tables(markdown)
     return markdown, done, doubts

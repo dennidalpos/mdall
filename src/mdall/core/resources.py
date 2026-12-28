@@ -41,6 +41,13 @@ def tessdata() -> str:
     return str(found)
 
 
+def rapidocr_dir() -> Path:
+    bundled = vendor_dir() / "rapidocr"
+    if not bundled.is_dir():
+        raise ConversionError("ocr_data_missing", "The deep OCR model data is missing")
+    return bundled
+
+
 def soffice() -> str | None:
     for base in ("ProgramFiles", "ProgramFiles(x86)"):
         path = Path(os.environ.get(base, "")) / "LibreOffice" / "program" / "soffice.exe"

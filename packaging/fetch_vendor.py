@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 VENDOR = Path(__file__).parents[1] / "vendor"
-TESSDATA = "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0"
+TESSDATA = "https://github.com/tesseract-ocr/tessdata_best/raw/4.1.0"
+RAPIDOCR = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx"
 JDK = (
     "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/"
     "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip"
@@ -22,11 +23,23 @@ JDK = (
 FILES = {
     "tessdata/ita.traineddata": (
         f"{TESSDATA}/ita.traineddata",
-        "b8f89e1e785118dac4d51ae042c029a64edb5c3ee42ef73027a6d412748d8827",
+        "8df9c89176fb93f56bf4b2d4ede04c01c1f31d4b7697fbd76cc336df700f3f38",
     ),
     "tessdata/eng.traineddata": (
         f"{TESSDATA}/eng.traineddata",
-        "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+        "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba",
+    ),
+    "rapidocr/PP-OCRv6_det_small.onnx": (
+        f"{RAPIDOCR}/PP-OCRv6/det/PP-OCRv6_det_small.onnx",
+        "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+    ),
+    "rapidocr/latin_PP-OCRv5_rec_mobile.onnx": (
+        f"{RAPIDOCR}/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile.onnx",
+        "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a",
+    ),
+    "rapidocr/ch_ppocr_mobile_v2.0_cls_mobile.onnx": (
+        f"{RAPIDOCR}/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
     ),
     "dl/jdk.zip": (JDK, "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2"),
 }

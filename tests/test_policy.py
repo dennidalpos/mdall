@@ -11,8 +11,8 @@ from mdall.core.models import Options
 from mdall.core.runner import plan
 
 FORBIDDEN = {
-    *("torch", "torchvision", "onnxruntime", "onnxruntime-gpu", "transformers", "tensorflow", "magika", "huggingface-hub"),
-    *("easyocr", "rapidocr", "openai-whisper", "faster-whisper", "ctranslate2", "docling-ibm-models", "openai", "anthropic"),
+    *("torch", "torchvision", "onnxruntime-gpu", "transformers", "tensorflow", "magika", "huggingface-hub"),
+    *("easyocr", "openai-whisper", "faster-whisper", "ctranslate2", "docling-ibm-models", "openai", "anthropic"),
 }
 
 
@@ -42,4 +42,11 @@ def test_no_network(tmp_path, monkeypatch):
         digest = writer.sha256(job.source)
         done += worker.convert_job(job, options, digest, "x").status in ("ok", "partial")
     assert done >= 18
+    # Also verify deep OCR runs completely offline without any network call.
+    deep_out = tmp_path / "deep"
+    deep_done = 0
+    for job in plan([source / "foto.png", source / "scansione.pdf"], deep_out):
+        digest = writer.sha256(job.source)
+        deep_done += worker.convert_job(job, Options(ocr="deep"), digest, "x").status in ("ok", "partial")
+    assert deep_done == 2
     assert used == []

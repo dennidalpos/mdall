@@ -22,15 +22,15 @@ from .session import Session, TextFile
 PAGE = 50
 ICON = Path(__file__).with_name("mdall.ico")
 COLORS = {
-    "ok": "positive",
-    "partial": "warning",
-    "failed": "negative",
-    "unsupported": "neutral",
-    "skipped": "secondary",
-    "conflict": "warning",
-    "cancelled": "neutral",
-    "running": "primary",
-    "queued": "neutral",
+    "ok": "#157347",
+    "partial": "#a85a00",
+    "failed": "#b02a37",
+    "conflict": "#6f42c1",
+    "skipped": "#2b6cb0",
+    "running": "#0b7285",
+    "unsupported": "#495057",
+    "cancelled": "#a61e4d",
+    "queued": "#6c6558",
 }
 # What needs attention comes first once the run is over.
 ORDER = ["failed", "conflict", "partial", "unsupported", "cancelled", "running", "queued", "ok", "skipped"]
@@ -174,7 +174,9 @@ def source_list() -> None:
         return
     with ui.row().classes("w-full items-center justify-between"):
         ui.label(f"{t('sources')} ({len(session.sources)})").classes("font-semibold")
-        clear = ui.button(t("clear"), on_click=lambda: change(session.sources.clear)).props("flat dense no-caps size=13px")
+        clear = ui.button(t("clear"), on_click=lambda: change(session.clear_all, reset_results=True)).props(
+            "flat dense no-caps size=13px"
+        )
         clear.set_enabled(not session.running)
     with ui.column().classes("w-full gap-0").style("max-height: 26vh; overflow-y: auto; flex-wrap: nowrap; flex-shrink: 0"):
         for path in session.sources:
@@ -188,38 +190,46 @@ def source_list() -> None:
                 remove.props(f'flat round dense size=sm aria-label="{t("remove")}: {path.name}"')
 
 
-def change(action) -> None:
+_on_reset_results = None
+
+
+def change(action, reset_results: bool = False) -> None:
     if not session.running:
         action()
         source_list.refresh()
+        if reset_results and _on_reset_results:
+            _on_reset_results()
 
 
 @ui.refreshable
 def window() -> None:
+    global _on_reset_results
     selected = {"status": None, "running": False}
 
     async def add(folder: bool) -> None:
         paths = await pick(folder, multiple=True)
         change(lambda: session.add(paths))
 
-    async def choose_output() -> None:
-        if paths := await pick(folder=True):
-            set_output(Path(paths[0]))
-
-    def set_output(path: Path | None) -> None:
-        session.output = path
-        output.set_text(str(path) if path else t("beside"))
-        beside.set_visibility(path is not None)
-        session.save()
-
     def set_language(e) -> None:
         session.language = e.value
         session.save()
         window.refresh()
 
-    def set_ocr(e) -> None:
-        session.ocr = e.value
-        session.save()
+    def set_ocr_profile(e) -> None:
+        if e.value in ("off", "standard", "deep"):
+            session.ocr_profile = e.value
+            ocr_hint.set_text(t(f"ocr_hint_{session.ocr_profile}"))
+            session.save()
+
+    def reset_results() -> None:
+        selected["status"] = None
+        tick(force=True)
+
+    def clear_results() -> None:
+        session.clear_results()
+        reset_results()
+
+    _on_reset_results = reset_results
 
     def start() -> None:
         session.start()
@@ -243,11 +253,15 @@ def window() -> None:
             ui.notify(t(key, **values), type="negative", multi_line=True, timeout=8000)
         convert.set_visibility(not session.running)
         convert.set_enabled(bool(session.sources))
+        refresh_folder.set_visibility(bool(session.sources))
+        refresh_folder.set_enabled(not session.running)
+        total = len(session.rows)
+        clear_results_btn.set_visibility(total > 0)
+        clear_results_btn.set_enabled(not session.running)
         open_folder.set_visibility(session.folder is not None)
         stop.set_visibility(session.running)
         stop.set_enabled(not session.stopping)
         stop.set_text(t("stopping" if session.stopping else "stop"))
-        total = len(session.rows)
         progress.set_visibility(session.running)
         progress.set_value(session.finished / total if total else 0)
         counter.set_text(t("progress" if session.running else "finished", done=session.finished, total=total) if total else "")
@@ -263,8 +277,8 @@ def window() -> None:
                 "folder": r["file"][: r["file"].rfind("/") + 1],
                 "name": r["file"][r["file"].rfind("/") + 1 :],
                 "readable": bool(r["output"]),
+                "status": r["status"],
                 "state": t(f"status_{r['status']}"),
-                "color": COLORS[r["status"]],
                 "details": describe(r),
             }
             for r in (session.rows.values() if session.running else sorted(session.rows.values(), key=urgency))
@@ -279,7 +293,7 @@ def window() -> None:
             chip.set_visibility(count[status] > 0)
             chip.set_text(f"{t(f'status_{status}')} {count[status]}")
             chip.props(f"aria-pressed={str(active).lower()}")
-            chip.props(remove="outline") if active else chip.props(add="outline")
+            chip.classes(add="status-active") if active else chip.classes(remove="status-active")
 
     with ui.element("div").classes("shell"):
         with ui.column().classes("side"):
@@ -300,14 +314,16 @@ def window() -> None:
                     for button in (add_files, add_folder):
                         button.props("outline no-caps dense").classes("px-3")
             source_list()
-            with ui.row().classes("w-full items-center no-wrap"):
-                with ui.column().classes("gap-0 grow"):
-                    ui.label(t("output")).classes("font-semibold")
-                    output = ui.label(str(session.output or t("beside"))).classes("path quiet")
-                    beside = ui.button(t("use_beside"), on_click=lambda: set_output(None)).props("flat no-caps dense size=13px")
-                    beside.set_visibility(session.output is not None)
-                choose = ui.button(t("choose"), on_click=choose_output).props("flat no-caps dense")
-            ocr = ui.switch(t("ocr"), value=session.ocr, on_change=set_ocr).props("dense")
+            ui.label(t("beside_note")).classes("quiet")
+            with ui.column().classes("w-full gap-1"):
+                ui.label(t("ocr_label")).classes("font-semibold")
+                ocr_toggle = ui.toggle(
+                    {"off": t("ocr_off"), "standard": t("ocr_standard"), "deep": t("ocr_deep")},
+                    value=session.ocr_profile,
+                    on_change=set_ocr_profile,
+                )
+                ocr_toggle.classes("ocr-toggle").props(f'dense no-caps unelevated spread aria-label="{t("ocr_label")}"')
+                ocr_hint = ui.label(t(f"ocr_hint_{session.ocr_profile}")).classes("quiet")
             force = ui.switch(t("force")).props("dense").bind_value(session, "force")
             with ui.column().classes("action"):
                 with ui.element("div").props('role="status"'):
@@ -315,17 +331,21 @@ def window() -> None:
                 convert = ui.button(t("convert"), on_click=start).props("unelevated no-caps size=16px").classes("w-full")
                 stop = ui.button(t("stop"), color="negative", on_click=session.stop).props("outline no-caps size=16px")
                 stop.classes("w-full")
-            locked = [add_files, add_folder, beside, choose, ocr, force]
+            locked = [add_files, add_folder, ocr_toggle, force]
         with ui.column().classes("main"):
-            with ui.row().classes("w-full items-center").style("min-height: 36px"):
+            with ui.row().classes("w-full items-center gap-1").style("min-height: 36px"):
                 ui.label(t("results")).classes("text-xl font-semibold").props('role="heading" aria-level="2"')
                 counter = ui.label().classes("quiet").props('role="status"')
                 ui.space()
+                refresh_folder = ui.button(t("refresh_folder"), icon="refresh", on_click=start).props("flat no-caps")
+                clear_results_btn = ui.button(t("clear_results"), icon="delete_sweep", on_click=clear_results).props(
+                    "flat no-caps"
+                )
                 open_folder = ui.button(t("open_folder"), icon="folder_open", on_click=lambda: open_path(str(session.folder)))
                 open_folder.props("flat no-caps")
             progress = ui.linear_progress(show_value=False).props("rounded")
             with ui.row().classes("filters"):
-                chips = {s: ui.chip(color=COLORS[s], on_click=lambda s=s: show(s)) for s in ORDER}
+                chips = {s: ui.chip(on_click=lambda s=s: show(s)).classes(f"status-chip status-{s}") for s in ORDER}
             empty = ui.label(t("results_empty")).classes("quiet")
             columns = [
                 {"name": "file", "label": t("file"), "field": "file", "align": "left", "sortable": True},
@@ -345,7 +365,8 @@ def window() -> None:
             )
             table.add_slot(
                 "body-cell-state",
-                '<q-td :props="props"><q-badge :color="props.row.color" outline>{{ props.value }}</q-badge></q-td>',
+                '<q-td :props="props"><q-badge :class="\'status-badge status-\' + props.row.status">'
+                "{{ props.value }}</q-badge></q-td>",
             )
             table.on("rowClick", lambda e: open_row(e.args[1]["id"]), [[], ["id"], None])
     tick(force=True)

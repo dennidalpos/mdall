@@ -35,6 +35,7 @@ def main() -> None:
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "packaging/mdall.spec"], check=True)
     vendor = ROOT / "dist/mdall/_internal/vendor"
     shutil.copytree("vendor/jre", vendor / "jre")
+    shutil.copytree("vendor/rapidocr", vendor / "rapidocr")
     (vendor / "tessdata").mkdir()
     for language in ("ita", "eng"):
         shutil.copy2(f"vendor/tessdata/{language}.traineddata", vendor / "tessdata")

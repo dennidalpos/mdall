@@ -23,7 +23,7 @@ def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outc
         # The files in an archive have their own results.
         if not result.markdown.strip() and key != "archive" and not any(w.loss for w in result.warnings):
             result.warn("no_text_found", "There is no text to export")
-        target, outcome.status = writer.write(job, result, ext, source_hash, mark, options.force)
+        target, outcome.status = writer.write(job, result, ext, source_hash, mark, options.force, media=key == "media")
         outcome.output = plain_path(target) if target else None
         outcome.title = result.title or job.name
         outcome.characters = len(result.markdown)

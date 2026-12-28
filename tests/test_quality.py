@@ -286,3 +286,304 @@ def test_low_res_dense_gray_text_recovers():
     assert confidence >= plain_conf
     assert "alpha" in text and "gamma" in text and "omega" in text
     assert len(text) >= len(plain_text) * 0.85
+
+
+def test_deep_ocr_reads_colored_document_and_accents():
+    image = Image.new("RGB", (960, 540), (195, 218, 210))
+    draw = ImageDraw.Draw(image)
+    for y in range(0, 540, 18):
+        draw.line((0, y, 960, y + 6), fill=(150, 180, 170), width=2)
+    title_font = ImageFont.truetype("arialbd.ttf", 40)
+    body_font = ImageFont.truetype("arial.ttf", 30)
+    draw.text((60, 55), "Certificato di qualità", font=title_font, fill=(195, 95, 20))
+    draw.text((60, 150), "Importo dovuto: € 125,50", font=body_font, fill=(25, 25, 30))
+    draw.text((60, 225), "Società Esempio S.r.l.", font=body_font, fill=(25, 25, 30))
+    draw.text((60, 300), "Codice verifica ZX98765YT", font=body_font, fill=(25, 25, 30))
+    text, missed, confidence, doubt = ocr.recognize(image, Options(ocr="deep"))
+    assert missed == ""
+    assert confidence >= 80 and not doubt
+    assert "Certificato" in text and "qualità" in text
+    assert "125,50" in text and "ZX98765YT" in text
+
+
+def test_deep_ocr_splits_wide_prose_beside_sidebar():
+    from mdall.converters import ocr_deep
+
+    items = [
+        {
+            "text": "Titolo Principale della Pagina",
+            "score": 0.99,
+            "x0": 40,
+            "y0": 20,
+            "x1": 900,
+            "y1": 70,
+            "cx": 470,
+            "cy": 45,
+            "w": 860,
+            "h": 50,
+        },
+    ]
+    for i in range(4):
+        y = 120 + i * 50
+        items.append(
+            {
+                "text": f"Voce {i + 1}",
+                "score": 0.99,
+                "x0": 40,
+                "y0": y,
+                "x1": 180,
+                "y1": y + 28,
+                "cx": 110,
+                "cy": y + 14,
+                "w": 140,
+                "h": 28,
+            }
+        )
+        items.append(
+            {
+                "text": f"Riga di prosa lunga numero {i + 1} che descrive il contenuto principale",
+                "score": 0.99,
+                "x0": 320,
+                "y0": y,
+                "x1": 950,
+                "y1": y + 28,
+                "cx": 635,
+                "cy": y + 14,
+                "w": 630,
+                "h": 28,
+            }
+        )
+    ordered = ocr_deep._order_region(items)
+    assert (
+        ordered.index("Titolo Principale")
+        < ordered.index("Voce 1")
+        < ordered.index("Voce 4")
+        < ordered.index("Riga di prosa lunga numero 1")
+    )
+
+
+def test_deep_ocr_flags_low_confidence_for_manual_check():
+    from mdall.converters import ocr_deep
+
+    items = [
+        {
+            "text": "parola dubbia numero uno",
+            "score": 0.55,
+            "x0": 10,
+            "y0": 10,
+            "x1": 300,
+            "y1": 40,
+            "cx": 155,
+            "cy": 25,
+            "w": 290,
+            "h": 30,
+        },
+        {
+            "text": "secondo campo illeggibile",
+            "score": 0.60,
+            "x0": 10,
+            "y0": 60,
+            "x1": 300,
+            "y1": 90,
+            "cx": 155,
+            "cy": 75,
+            "w": 290,
+            "h": 30,
+        },
+    ]
+    conf, bad, share, words = ocr_deep._metrics(items)
+    assert conf < ocr_deep.LOW and bad > 0 and share == 1.0 and words >= 4
+
+
+def test_deep_ocr_group_lines_prevents_vertical_merging():
+    from mdall.converters import ocr_deep
+
+    # Four tightly stacked rows sharing the exact same x-span must never merge into one line.
+    items = []
+    for i in range(4):
+        y0 = 10 + i * 24
+        y1 = y0 + 22
+        cy = (y0 + y1) / 2
+        items.append(
+            {"text": f"10.{i}0", "score": 0.99, "x0": 20, "y0": y0, "x1": 80, "y1": y1, "cx": 50, "cy": cy, "w": 60, "h": 22}
+        )
+        items.append(
+            {"text": f"Voce{i}", "score": 0.99, "x0": 100, "y0": y0, "x1": 200, "y1": y1, "cx": 150, "cy": cy, "w": 100, "h": 22}
+        )
+    lines = ocr_deep._group_lines(items)
+    assert len(lines) == 4
+    assert [[it["text"] for it in line] for line in lines] == [[f"10.{i}0", f"Voce{i}"] for i in range(4)]
+
+
+def test_deep_ocr_keeps_label_amount_form_aligned():
+    from mdall.converters import ocr_deep
+
+    left, right = [], []
+    for i in range(5):
+        y0 = 100 + i * 40
+        y1 = y0 + 24
+        cy = (y0 + y1) / 2
+        left.append(
+            {
+                "text": f"Voce servizio numero {i + 1}",
+                "score": 0.99,
+                "x0": 40,
+                "y0": y0,
+                "x1": 300,
+                "y1": y1,
+                "cx": 170,
+                "cy": cy,
+                "w": 260,
+                "h": 24,
+            }
+        )
+        right.append(
+            {
+                "text": f"{10 + i},00 €",
+                "score": 0.99,
+                "x0": 520,
+                "y0": y0,
+                "x1": 620,
+                "y1": y1,
+                "cx": 570,
+                "cy": cy,
+                "w": 100,
+                "h": 24,
+            }
+        )
+    assert ocr_deep._is_aligned_table(left, right, gap=220.0, span=580.0) is True
+
+
+def test_deep_ocr_does_not_split_interleaved_section_headers():
+    from mdall.converters import ocr_deep
+
+    items = [
+        {
+            "text": "Voce alpha   5,00 €",
+            "score": 0.99,
+            "x0": 40,
+            "y0": 100,
+            "x1": 360,
+            "y1": 124,
+            "cx": 200,
+            "cy": 112,
+            "w": 320,
+            "h": 24,
+        },
+        {
+            "text": "Voce beta   8,00 €",
+            "score": 0.99,
+            "x0": 40,
+            "y0": 136,
+            "x1": 360,
+            "y1": 160,
+            "cx": 200,
+            "cy": 148,
+            "w": 320,
+            "h": 24,
+        },
+        {
+            "text": "Sezione Prima",
+            "score": 0.99,
+            "x0": 400,
+            "y0": 190,
+            "x1": 560,
+            "y1": 214,
+            "cx": 480,
+            "cy": 202,
+            "w": 160,
+            "h": 24,
+        },
+        {
+            "text": "Voce gamma   12,00 €",
+            "score": 0.99,
+            "x0": 40,
+            "y0": 226,
+            "x1": 360,
+            "y1": 250,
+            "cx": 200,
+            "cy": 238,
+            "w": 320,
+            "h": 24,
+        },
+        {
+            "text": "Sezione Seconda",
+            "score": 0.99,
+            "x0": 400,
+            "y0": 280,
+            "x1": 570,
+            "y1": 304,
+            "cx": 485,
+            "cy": 292,
+            "w": 170,
+            "h": 24,
+        },
+        {
+            "text": "Voce delta   15,00 €",
+            "score": 0.99,
+            "x0": 40,
+            "y0": 316,
+            "x1": 360,
+            "y1": 340,
+            "cx": 200,
+            "cy": 328,
+            "w": 320,
+            "h": 24,
+        },
+        {
+            "text": "Sezione Terza",
+            "score": 0.99,
+            "x0": 400,
+            "y0": 370,
+            "x1": 560,
+            "y1": 394,
+            "cx": 480,
+            "cy": 382,
+            "w": 160,
+            "h": 24,
+        },
+        {
+            "text": "Voce omega   20,00 €",
+            "score": 0.99,
+            "x0": 40,
+            "y0": 406,
+            "x1": 360,
+            "y1": 430,
+            "cx": 200,
+            "cy": 418,
+            "w": 320,
+            "h": 24,
+        },
+    ]
+    left = [it for it in items if it["x1"] <= 380]
+    right = [it for it in items if it["x0"] >= 380]
+    assert ocr_deep._is_aligned_table(left, right, gap=40.0, span=530.0) is True
+    ordered = ocr_deep._order_region(items)
+    assert (
+        ordered.index("Voce beta")
+        < ordered.index("Sezione Prima")
+        < ordered.index("Voce gamma")
+        < ordered.index("Sezione Seconda")
+        < ordered.index("Voce delta")
+        < ordered.index("Sezione Terza")
+        < ordered.index("Voce omega")
+    )
+
+
+def test_deep_ocr_clean_ocr_text_conservative_fixes():
+    from mdall.converters.ocr_deep import _clean_ocr_text
+
+    # Spurious underscores in uppercase/Title tokens are turned into spaces.
+    assert _clean_ocr_text("Esito_Approvato") == "Esito Approvato"
+    assert _clean_ocr_text("COD_12345") == "COD 12345"
+    assert _clean_ocr_text("VIA_ROMA_10") == "VIA ROMA 10"
+    # Uppercase 0 -> O and numeric O -> 0.
+    assert _clean_ocr_text("M0DUL0 N. 123") == "MODULO N. 123"
+    assert _clean_ocr_text("FATT.C0NTABILE") == "FATT.CONTABILE"
+    assert _clean_ocr_text("45O12 MILANO") == "45012 MILANO"
+    # Preserved tokens: snake_case, mixed alphanumeric IDs, short codes, emails, filenames.
+    assert _clean_ocr_text("my_field_name") == "my_field_name"
+    assert _clean_ocr_text("AB01CD ISO9001 X0Y2Z") == "AB01CD ISO9001 X0Y2Z"
+    assert _clean_ocr_text("S0L 2O") == "S0L 2O"
+    assert _clean_ocr_text("User_Name@example.com") == "User_Name@example.com"
+    assert _clean_ocr_text("Modulo_v2.pdf") == "Modulo_v2.pdf"

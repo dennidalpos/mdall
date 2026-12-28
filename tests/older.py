@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from mdall.core import records, writer
+from mdall.core import writer
 
 
 def write(path: Path, body: str, about: dict, pictures: dict[str, bytes] | None = None) -> Path:
@@ -23,7 +23,6 @@ def write(path: Path, body: str, about: dict, pictures: dict[str, bytes] | None 
     text = f"---\n{yaml.safe_dump(about | {'output_sha256': ''}, allow_unicode=True, sort_keys=False)}---\n\n{body}\n"
     text = writer._HASH_LINE.sub(f"output_sha256: {writer._seal(text)}", text, count=1)
     path.write_text(text, "utf-8", newline="\n")
-    records.forget(path)
     assert writer.read_header(path)[1]
     return path
 

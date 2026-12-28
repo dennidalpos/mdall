@@ -55,14 +55,18 @@ class Warn:
 
 @dataclass(frozen=True)
 class Options:
-    ocr: str = "auto"  # "auto" or "off"
+    ocr: str = "auto"  # "auto" / "standard", "deep", or "off"
     languages: str = "ita+eng"
     timeout: float = 900.0
     force: bool = False
 
+    @property
+    def ocr_mode(self) -> str:
+        return "standard" if self.ocr == "auto" else self.ocr
+
     def key(self) -> str:
         """The options that change the output, used to decide if a file is up to date."""
-        return f"ocr={self.ocr};languages={self.languages}"
+        return f"ocr={self.ocr_mode};languages={self.languages}"
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,7 @@ class Job:
     apart: bool = False  # the Markdown goes in a chosen folder, where documents from many folders can meet
     after: str = ""  # the `rel` of a job to finish first: it may free the name of this one, see writer.assign
     plain: str = ""  # the label to remember, if `label` has a tag that is only for the list of results
+    source_mtime_ns: int = 0  # parent archive mtime for extracted members
 
     @property
     def name(self) -> str:

@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 
-from . import formats, records, writer
+from . import formats, writer
 from .archives import MAX_DEPTH, expand
 from .models import ConversionError, Job, Options, Outcome, Status, Warn
 from .resources import NO_WINDOW, long_path, plain_path
@@ -110,6 +110,12 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
 def _inside(child: Job, archive: Job) -> Job:
     """Complete the job of a file found in an archive."""
     parent = Path(child.rel.removeprefix(f"{archive.rel}.contents/")).parent
+    archive_mtime = archive.source_mtime_ns
+    if archive_mtime <= 0:
+        try:
+            archive_mtime = long_path(archive.source).stat().st_mtime_ns
+        except OSError:
+            archive_mtime = 0
     return replace(
         child,
         folder=archive.folder / f"{archive.name}.contents" / parent,
@@ -117,6 +123,7 @@ def _inside(child: Job, archive: Job) -> Job:
         home=f"{archive.home}/{archive.source.name}/{parent.as_posix()}",
         apart=archive.apart,
         plain=archive.plain and archive.plain + child.label.removeprefix(archive.label),
+        source_mtime_ns=archive_mtime,
     )
 
 
@@ -281,7 +288,6 @@ class Runner:
                     t.join(10)
         if errors:
             raise errors[0]
-        records.forget_missing(job.folder for job in jobs if job.folder)
         return [outcomes[rel] for rel in sorted(outcomes)]
 
     def _one(self, job: Job, tmp: Path, todo: _Board, emit: Event, worker: _Worker | None) -> tuple[Outcome, _Worker | None]:
@@ -311,7 +317,7 @@ class Runner:
                 job = replace(job, warnings=(Warn("archive_limit", f"Nested deeper than {MAX_DEPTH} archives, not opened"),))
             source_hash = writer.sha256(job.source, check)
             mark = writer.fingerprint(job, self.options, source_hash, key == "media")
-            state, header = writer.check_existing(job, mark, self.options.force)
+            state, header = writer.check_existing(job, mark, self.options.force, media=key == "media")
         except _Stop as e:
             return e.outcome, worker
         except ConversionError as e:

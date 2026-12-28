@@ -27,6 +27,8 @@ EXIT_CANCELLED = 130
 
 class Ocr(StrEnum):
     auto = "auto"
+    standard = "standard"
+    deep = "deep"
     off = "off"
 
 
