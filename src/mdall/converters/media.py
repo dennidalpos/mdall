@@ -1,4 +1,4 @@
-"""Audio and video: metadata, chapters and subtitles. Speech is not transcribed."""
+"""Audio and video: the subtitles, inside the file or beside it. Speech is not transcribed."""
 
 from __future__ import annotations
 
@@ -7,11 +7,9 @@ import re
 import av
 
 from ..core.models import ConversionError, Job, Options, Result
-from ..core.textio import decode, table
+from ..core.textio import decode
 from ..core.writer import sidecars
 from .text import subtitles
-
-_TAGS = ("title", "artist", "album", "date", "genre", "comment", "description", "synopsis", "show", "language")
 
 
 def clock(seconds: float) -> str:
@@ -36,56 +34,31 @@ def _embedded(path: str, index: int) -> list[str]:
 
 
 def convert(job: Job, options: Options, ext: str) -> Result:
-    name = job.name
     result = Result("", "media")
-    spoken = found = False
+    spoken = False
+    tracks, parts = [], []
     try:
         with av.open(str(job.source)) as container:
-            tags = {k.lower(): v.strip() for k, v in container.metadata.items() if v.strip()}
-            if container.duration:
-                result.metadata["duration"] = clock(container.duration / av.time_base)
-            chapters = [
-                (float(c["start"] * c["time_base"]), (c.get("metadata") or {}).get("title", "")) for c in container.chapters()
-            ]
-            rows, tracks = [], []
+            result.title = next((v.strip() for k, v in container.metadata.items() if k.lower() == "title"), "")
             for stream in container.streams:
-                codec = stream.codec_context.name if stream.codec_context else ""
-                language = stream.metadata.get("language", "")
-                detail = ""
-                if stream.type == "video":
-                    detail = f"{stream.width}x{stream.height}"
-                elif stream.type == "audio":
-                    spoken = True
-                    detail = f"{stream.codec_context.sample_rate} Hz"
-                elif stream.type == "subtitle":
-                    tracks.append((stream.index, language, codec))
-                rows.append([stream.type, codec, detail, language])
+                spoken = spoken or stream.type == "audio"
+                if stream.type == "subtitle":
+                    tracks.append((stream.index, stream.codec_context.name if stream.codec_context else ""))
     except av.FFmpegError as e:
         raise ConversionError("corrupt_file", f"The media file cannot be read: {e}") from e
-    result.title = tags.get("title", "")
-    parts = [f"# {result.title or name}"]
-    listed = [[k, tags[k]] for k in _TAGS if k in tags]
-    if listed:
-        parts.append(table([["Tag", "Value"], *listed]))
-    parts += ["## Tracks", table([["Type", "Codec", "Detail", "Language"], *rows])]
-    if chapters:
-        parts += ["## Chapters", "\n".join(f"- [{clock(at)}] {title or 'Untitled'}" for at, title in chapters)]
-    for index, language, codec in tracks:
+    for index, codec in tracks:
         try:
             lines = _embedded(str(job.source), index)
         except (av.FFmpegError, AttributeError, ValueError):
             lines = []
         if lines:
-            found = True
-            parts += [f"## Subtitles ({language or f'track {index}'})", "  \n".join(lines)]
+            parts.append("  \n".join(lines))
         else:
             result.warn("subtitles_unreadable", f"Subtitle track {index} ({codec}) has no readable text")
     for path in sidecars(job.source):
-        text = subtitles(decode(path.read_bytes())[0])
-        if text:
-            found = True
-            parts += [f"## Subtitles ({path.name})", text.replace("\n", "  \n")]
-    if spoken and not found:
+        if text := subtitles(decode(path.read_bytes())[0]):
+            parts.append(text.replace("\n", "  \n"))
+    if spoken and not parts:
         result.warn("speech_not_transcribed", "The file has audio but no subtitles, so spoken words are missing")
     result.markdown = "\n\n".join(parts)
     return result

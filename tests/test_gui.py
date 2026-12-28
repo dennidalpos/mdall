@@ -9,7 +9,7 @@ from mdall.core.models import LOSS
 from mdall.gui import session as module
 from mdall.gui.guard import LocalOnly
 from mdall.gui.i18n import TEXTS
-from mdall.gui.session import Session, beginning
+from mdall.gui.session import Session, TextFile
 
 
 @pytest.fixture
@@ -65,31 +65,53 @@ def test_force_lasts_one_run(session, tmp_path):
     assert (tmp_path / "a.md").read_text("utf-8") == edited
 
 
-def test_index_of_someone_else_has_its_own_row(session, tmp_path):
-    source, session.output = tmp_path / "in", tmp_path / "out"
-    source.mkdir()
-    session.output.mkdir()
-    (source / "_index.md").write_text("a document with the name of the index", "utf-8")
-    (session.output / "_index.md").write_text("my notes", "utf-8")
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252", "utf-16"])
+def test_text_is_saved_with_its_encoding_and_line_ends(tmp_path, encoding):
+    path = tmp_path / "note.md"
+    path.write_bytes("Attività\r\nPerché no".encode(encoding))
+    file = TextFile.open(path)
+    assert file.text == "Attività\nPerché no" and not file.lossy
+    file.save(file.text + "\nè così")
+    assert path.read_bytes() == "Attività\r\nPerché no\r\nè così".encode(encoding)
+    assert [p.name for p in tmp_path.iterdir()] == ["note.md"]
+    with pytest.raises(OSError):
+        TextFile.open(tmp_path / "no.md")
+
+
+def test_character_that_the_encoding_does_not_have(tmp_path):
+    path = tmp_path / "note.md"
+    path.write_bytes("Perché no".encode("cp1252"))
+    TextFile.open(path).save("Perché 日本 😀")
+    assert path.read_text("utf-8") == "Perché 日本 😀"
+
+
+def test_file_changed_by_another_program_is_noticed(tmp_path):
+    path = tmp_path / "note.md"
+    path.write_text("uno", "utf-8")
+    file = TextFile.open(path)
+    assert not file.changed_outside()
+    path.write_text("due", "utf-8")
+    assert file.changed_outside()
+    file.save("tre")
+    assert not file.changed_outside() and path.read_text("utf-8") == "tre"
+    path.unlink()
+    assert file.changed_outside()
+
+
+def test_text_saved_in_the_window_is_not_overwritten(session, tmp_path):
+    source = tmp_path / "a.txt"
+    source.write_text("uno", "utf-8")
     session.add([str(source)])
     session.start()
     finish(session)
-    assert session.count == {"ok": 1, "conflict": 1}
-    kept = next(r for r in session.rows.values() if r["status"] == "conflict")
-    assert (kept["file"], kept["codes"]) == ("_index.md", ["index_not_ours"])
-    assert kept["output"] == str(session.output / "_index.md")
-
-
-@pytest.mark.parametrize("encoding", ["utf-8", "cp1252", "utf-16"])
-def test_preview_of_files_of_other_programs(tmp_path, encoding):
-    path = tmp_path / "_index.md"
-    data = "Attività\r\nPerché no".encode(encoding)
-    path.write_bytes(data)
-    assert beginning(path, 100) == "Attività\nPerché no"
-    assert beginning(path, 8) == "Attività"
-    assert path.read_bytes() == data
-    with pytest.raises(OSError):
-        beginning(tmp_path / "no.md", 100)
+    TextFile.open(session.rows["a.txt"]["output"]).save("uno, corretto\n")
+    for change, status in ((None, "skipped"), ("due", "conflict")):
+        if change:
+            source.write_text(change, "utf-8")
+        session.start()
+        finish(session)
+        assert session.count == {status: 1}
+    assert (tmp_path / "a.md").read_text("utf-8") == "uno, corretto\n"
 
 
 def test_missing_source_and_empty_folder(session, tmp_path):

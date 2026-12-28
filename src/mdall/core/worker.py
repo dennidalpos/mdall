@@ -20,8 +20,11 @@ def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outc
         if job.source.stat().st_size == 0:
             raise ConversionError("empty_file", "The file is empty")
         result = formats.converter_for(key)(job, options, ext)
+        # The files in an archive have their own results.
+        if not result.markdown.strip() and key != "archive" and not any(w.loss for w in result.warnings):
+            result.warn("no_text_found", "There is no text to export")
         target, outcome.status = writer.write(job, result, ext, source_hash, mark, options.force)
-        outcome.output = plain_path(target)
+        outcome.output = plain_path(target) if target else None
         outcome.title = result.title or job.name
         outcome.characters = len(result.markdown)
         outcome.warnings = [str(w) for w in (*job.warnings, *result.warnings)]

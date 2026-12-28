@@ -20,7 +20,6 @@ USELESS = 35  # below this it is noise from a picture without text
 LARGEST = 10_000  # pixels: larger images are reduced
 ENLARGED = 6000  # pixels: larger images are not enlarged
 GAP = "[?]"  # stands for words that could not be read
-MISSED = "<!-- ocr: words missed at first, out of order -->"  # what follows is not in its place in the text
 # A good mean can hide an area read badly. The two limits forgive odd words, logos and stamps.
 BAD_SHARE = 0.15  # of the characters, in lines below CLEAR
 BAD_CHARS = 40  # about a line of text
@@ -111,7 +110,7 @@ def _skipped(image: Image.Image, languages: str, dpi: int) -> str:
                 # Beside a real word a short one counts too, as in "Step 2". Other signs are mostly edges of boxes.
                 kept = (text if good else GAP for text, good in words if re.search(r"[^\W_]|[%€$£&+]", text))
                 lines.append(_join(kept))
-        # As a list, unrelated words stay apart and nothing in them can go on after the block, or hide what follows.
+        # As a list, unrelated words stay apart and nothing in them can go on after it, or hide what follows.
         return "\n".join(f"- {text}" for text in lines).replace("<!--", "<! --") if letters >= BAD_CHARS else ""
     finally:
         engine.SetPageSegMode(tesserocr.PSM.AUTO)
@@ -148,10 +147,10 @@ def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
     return "\n".join(kept), gaps
 
 
-def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, int, str]:
-    """Return (text, confidence 0-100, what is wrong with a part of the text, or "").
+def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, str, int, str]:
+    """Return (text, words found only by a second look, confidence 0-100, what is wrong with a part of the text, or "").
 
-    Words found only by a second look are at the end of the text, after MISSED.
+    The place of the words of the second look in the text is not known: they go after it.
     """
     if image.mode in ("RGBA", "LA", "P"):
         image = image.convert("RGBA")
@@ -170,11 +169,10 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     if confidence >= LOW:
         # The text stays whole: with a good mean, even the doubtful lines are often right.
         if _patchy(options.languages):
-            return text, confidence, "parts of the image were read badly"
+            return text, "", confidence, "parts of the image were read badly"
         if skipped := _skipped(image, options.languages, dpi):
-            doubt = "some text was skipped at first, its words were added at the end, out of order"
-            return f"{text}\n\n{MISSED}\n\n{skipped}", confidence, doubt
-        return text, confidence, ""
+            return text, skipped, confidence, "some text was skipped at first, its words were added at the end, out of order"
+        return text, "", confidence, ""
     upright = image
     for angle in (90, 270, 180):
         turned = image.rotate(angle, expand=True)
@@ -190,9 +188,9 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
             if found > confidence:
                 confidence, best = found, larger
     if confidence < USELESS:
-        return "", confidence, ""
+        return "", "", confidence, ""
     text, gaps = _clear(best, options.languages, dpi)
-    return text, confidence, f"unreadable words were left out ({GAP})" if gaps else ""
+    return text, "", confidence, f"unreadable words were left out ({GAP})" if gaps else ""
 
 
 def note(result: Result, where: str, confidence: int, doubt: str) -> None:

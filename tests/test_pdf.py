@@ -11,7 +11,7 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
 from mdall.converters.pdf_clean import unbox_images
-from mdall.converters.pdf_tables import Cell, Line, lines_of, loose_form, rebuild
+from mdall.converters.pdf_tables import Cell, Line, as_form, lines_of, loose_form, rebuild
 
 ROWS = [["Voce", "Q1", "Q2"], ["Ricavi netti", "10", "20"], ["Costi fissi", "5", "7"], ["Margine", "5", "13"]]
 
@@ -192,7 +192,7 @@ def test_scanner_text_keeps_the_rows_of_a_receipt(tmp_path):
     done = convert(tmp_path)
     text = done.text("r.pdf")
     for label, amount in rows:
-        assert f"\n{label}   {amount}\n" in text
+        assert f"\n{label}   {amount}\n" in f"\n{text}"
     assert "\n#" not in text
     assert done.codes("r.pdf") == {"scanner_text"}
 
@@ -215,12 +215,24 @@ def test_scanner_form_loses_only_its_running_header_and_footer(tmp_path):
         pages.append(page)
     scanner(tmp_path / "f.pdf", *pages)
     done = convert(tmp_path)
-    bodies = done.text("f.pdf").split("<!-- text recognized by the scanner -->")[1:]
-    assert len(bodies) == 3
-    for number, (body, page) in enumerate(zip(bodies, pages, strict=True), 1):
-        kept = ["   ".join(value for _, value in cells) for _, _, cells in page[1:-1]]
-        assert [line for line in body.split("\n") if line and not line.startswith(("<!--", "!["))] == kept, number
+    kept = ["\n".join("   ".join(value for _, value in cells) for _, _, cells in page[1:-1]) for page in pages]
+    assert done.text("f.pdf") == "\n\n".join(kept) + "\n"
     assert done.codes("f.pdf") == {"scanner_text"}
+
+
+def test_scanner_form_keeps_a_last_line_with_the_words_of_the_header(tmp_path):
+    pages = []
+    for number in range(1, 4):
+        page = [(810, 10, [(60, "Deposito Esempio"), (420, "Ricevuta merci")])]
+        page.append((700, 10, [(60, f"Voce {number}"), (420, f"{number}0,00")]))
+        pages.append([*page, (640 - number * 40, 10, [(60, "Ricevuta")])])
+    scanner(tmp_path / "f.pdf", *pages)
+    assert convert(tmp_path).text("f.pdf") == "\n\n".join(f"Voce {n}   {n}0,00\nRicevuta" for n in (1, 2, 3)) + "\n"
+
+
+def test_scanner_form_keeps_the_hyphen_at_the_end_of_a_line(page):
+    lines = [Line(700, 10, [Cell(60, 90, "Docu\ufffe")]), Line(680, 10, [Cell(60, 90, "mento"), Cell(300, 340, "4,00")])]
+    assert as_form(lines) == "Docu-\nmento   4,00"
 
 
 def test_scanner_text_of_a_book_is_not_split_in_rows(tmp_path):
@@ -319,9 +331,9 @@ def test_printed_spreadsheet_form_keeps_each_amount_with_its_label(tmp_path):
     done = convert(tmp_path)
     text = done.text("f.pdf")
     for row in FORM:
-        assert text.count("\n" + "   ".join(filter(None, row)) + "\n") == 3
-    assert text.count("](f.assets/") == 3 and "Firma numero 2" in text
-    assert "|" not in text.split("<!-- page: 1 -->")[1]
+        assert f"\n{text}".count("\n" + "   ".join(filter(None, row)) + "\n") == 3
+    assert "![" not in text and "Firma numero 2" in text
+    assert "|" not in text
     assert "Azienda Inventata" not in text and "Modulo 2" not in text
     # An empty cell no longer shows, so the column of an amount is not certain.
     assert done.codes("f.pdf") == {"table_uncertain"}

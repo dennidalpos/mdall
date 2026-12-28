@@ -27,7 +27,7 @@ def test_small_images_are_read_enlarged(monkeypatch):
     small = crop(scan_image(dpi=200))
     small = small.resize((small.width // 4, small.height // 4), Image.Resampling.LANCZOS)
     plain = read(small, "ita", 200)[1]
-    text, confidence, _ = ocr.recognize(small, ITALIAN)
+    text, _, confidence, _ = ocr.recognize(small, ITALIAN)
     assert plain < ocr.LOW and confidence > plain
     assert max(sizes) >= small.width * 2
     assert "trenta giorni" in text
@@ -46,7 +46,7 @@ def test_scribbles_are_left_out_and_reported():
             draw.arc(shape, (i * 47) % 360, (i * 47) % 360 + 230, fill=0, width=3)
             draw.line((x + 10, y + 40, x + 30, y + (i * 11) % 30), fill=0, width=3)
     small = canvas.resize((canvas.width // 2, canvas.height // 2), Image.Resampling.LANCZOS)
-    text, _, gaps = ocr.recognize(small, ITALIAN)
+    text, _, _, gaps = ocr.recognize(small, ITALIAN)
     assert gaps
     assert "fornitura" in text
     noise = [line for line in text.split("\n") if not any(w in line for w in ("Contratto", "societ", "Pagamento"))]
@@ -54,7 +54,7 @@ def test_scribbles_are_left_out_and_reported():
 
 
 def test_clear_scans_are_not_touched():
-    text, confidence, gaps = ocr.recognize(scan_image(), ITALIAN)
+    text, _, confidence, gaps = ocr.recognize(scan_image(), ITALIAN)
     assert confidence >= ocr.LOW and not gaps
     assert ocr.GAP not in text
 
@@ -69,7 +69,7 @@ def test_layout_spaces_are_dropped(tmp_path, bold):
     d.save(tmp_path / "in" / "a.docx")
     text = convert(tmp_path / "in").text("a.docx")
     word = "**parola**" if bold else "parola"
-    assert f"\nTitolo centrato con {word} nella frase" in text.replace("\n ", "\n")
+    assert text == f"Titolo centrato con {word} nella frase\n"
 
 
 def page(spoiled: int) -> Image.Image:
@@ -101,7 +101,7 @@ def test_a_badly_read_part_is_reported_and_the_text_kept(tmp_path):
         "odd line.png": "ok",
         "patchy.png": "partial",
     }
-    text, confidence, doubt = ocr.recognize(page(4), Options())
+    text, _, confidence, doubt = ocr.recognize(page(4), Options())
     assert confidence >= ocr.LOW and doubt
     assert text == ocr._read(page(4), Options().languages, 200)[0] and ocr.GAP not in text
     assert "ocr_low_confidence" in run.codes("patchy.png")
@@ -122,20 +122,19 @@ def test_skipped_text_is_added_at_the_end_and_reported(tmp_path):
     (tmp_path / "in").mkdir()
     image = pale(page(0), HEADINGS)
     image.save(tmp_path / "in" / "pale.png")
-    text, confidence, doubt = ocr.recognize(image, Options())
-    main, mark, missed = text.partition(f"\n\n{ocr.MISSED}\n\n")
+    main, missed, confidence, doubt = ocr.recognize(image, Options())
     assert confidence >= ocr.LOW and "etichette" not in main and "skipped" in doubt and "at the end, out of order" in doubt
-    assert mark and missed.split("\n") == [f"- {line}" for line in HEADINGS]
+    assert missed.split("\n") == [f"- {line}" for line in HEADINGS]
     # The second look leaves the engine as it was, and changes neither the main text nor its confidence.
     assert ocr._read(image, Options().languages, 200) == (main, confidence)
     done = convert(tmp_path / "in")
     assert "ocr_low_confidence" in done.codes("pale.png")
-    assert done.text("pale.png").endswith(f"\n\n<!-- ocr: confidence {confidence}% -->\n\n{text}\n")
+    assert done.text("pale.png") == f"{main}\n\n{missed}\n"
 
 
 def test_nothing_is_added_when_nothing_was_skipped():
-    text, confidence, doubt = ocr.recognize(page(0), Options())
-    assert not doubt and (text, confidence) == ocr._read(page(0), Options().languages, 200)
+    text, missed, confidence, doubt = ocr.recognize(page(0), Options())
+    assert not (doubt or missed) and (text, confidence) == ocr._read(page(0), Options().languages, 200)
 
 
 def test_skipped_text_of_a_scanned_pdf(tmp_path):
@@ -160,10 +159,12 @@ def test_skipped_text_of_a_scanned_pdf(tmp_path):
     text = done.text("scan.pdf")
     assert "ocr_low_confidence" in done.codes("scan.pdf")
     # At the end of its page, before the next one.
-    block = text.partition(f"\n\n{ocr.MISSED}\n\n")[2].partition("\n\n<!-- page: 2 -->\n\n")[0]
-    assert block.split("\n") == [f"- {line}" for line in HEADINGS]
-    # The page already has its main text: the words added must not make it be written twice.
-    assert "ocr_used" not in done.codes("layer.pdf") and done.text("layer.pdf").count("magazzino") == 1
+    added = "\n\n" + "\n".join(f"- {line}" for line in HEADINGS) + "\n\n"
+    assert text.index("magazzino") < text.index(added) < text.index("Seconda pagina digitale")
+    # The page already has its main text, which is not written twice. What it lacks is added and reported.
+    text = done.text("layer.pdf")
+    assert text.count("magazzino") == 1 and text.index("magazzino") < text.index(added)
+    assert "ocr_low_confidence" in done.codes("layer.pdf")
 
 
 def test_which_skipped_words_are_added(monkeypatch):
@@ -228,7 +229,7 @@ def test_pictures_and_logos_are_not_skipped_text():
     draw = ImageDraw.Draw(image)
     draw.ellipse((1200, 850, 1500, 1150), fill=60)
     draw.text((1240, 970), "FERRAMENTA", font=ImageFont.truetype("arialbd.ttf", 32), fill=200)
-    text, confidence, doubt = ocr.recognize(image, Options())
+    text, _, confidence, doubt = ocr.recognize(image, Options())
     assert "magazzino" in text and confidence >= ocr.LOW and not doubt
 
 

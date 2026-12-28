@@ -12,13 +12,13 @@ Lavora tutto sul tuo PC: nessun file viene inviato in rete e nessun modello gene
 
 L'installer non è firmato, quindi Windows SmartScreen può mostrare un avviso. Per proseguire: **Ulteriori informazioni**, poi **Esegui comunque**.
 
-**Se hai la 0.1.0, installa la 0.1.2 o una versione successiva**: la 0.1.0 può cancellare i file che aggiungi alle cartelle `.assets`.
+**Se hai la 0.1.0, installa una versione successiva**: la 0.1.0 può cancellare i file che aggiungi alle cartelle `.assets`.
 
 Serve Windows 10 (1809) o 11 a 64 bit. DOC, XLS, PPT e RTF richiedono anche [LibreOffice](https://www.libreoffice.org/).
 
 ## Uso
 
-**Finestra.** Trascina file e cartelle e premi **Converti**: ogni `.md` viene salvato accanto al suo originale. Clicca una riga per vedere il Markdown.
+**Finestra.** Trascina file e cartelle e premi **Converti**: ogni `.md` viene salvato accanto al suo originale. Clicca una riga per vedere il testo e correggerlo: salvi con **Salva** o Ctrl+S, e se chiudi con modifiche in sospeso mdall chiede cosa farne.
 
 **Terminale.**
 
@@ -28,7 +28,7 @@ mdall convert C:\Documenti\progetto
 
 | Opzione | Effetto |
 | --- | --- |
-| `-o C:\contesto` | Salva i `.md` in una cartella a parte, con un indice |
+| `-o C:\contesto` | Salva i `.md` in una cartella a parte |
 | `--ocr off` | Non legge il testo in scansioni e immagini |
 | `--force` | Riconverte tutto e sovrascrive i `.md` di mdall modificati a mano |
 | `--json` | Stampa i risultati in JSON, per script e agenti |
@@ -43,12 +43,13 @@ Codici di uscita: `0` tutto convertito, `3` almeno un file non convertito, `130`
 progetto\
   bilancio.pdf
   bilancio.md
-  bilancio.assets\            immagini estratte
   offerta.docx
   offerta.docx.md             stesso nome di offerta.pdf: resta anche l'estensione
   offerta.pdf
   offerta.pdf.md
 ```
+
+Nel `.md` c'è solo il testo del documento, con i suoi titoli, elenchi e tabelle: nessuna intestazione, nota o immagine aggiunta da mdall. Avvisi e stato sono nei risultati, in finestra o con `--json`. Se in un documento non c'è testo, per esempio in una foto o in un audio senza sottotitoli, il `.md` non viene creato.
 
 Il `.md` ha lo stesso nome dell'originale. L'estensione resta in due casi:
 
@@ -57,31 +58,33 @@ Il `.md` ha lo stesso nome dell'originale. L'estensione resta in due casi:
 
 I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un archivio finiscono nella cartella `nome.zip.contents`.
 
-Per rifare un documento usa `--force`, oppure cancella il `.md`. Se hai cancellato la cartella `.assets`, o una delle immagini del documento, basta rilanciare la conversione: viene rifatto, a meno che tu abbia modificato il `.md`.
+Per rifare un documento usa `--force`, oppure cancella il `.md`.
 
-mdall non cancella i tuoi file. Toglie solo i propri `.md` con un nome che non serve più, se non li hai modificati:
+mdall non cancella i tuoi file. Sostituisce o toglie solo i propri `.md`, se non li hai modificati:
 
-- **I file che aggiungi a una cartella `.assets`** restano anche quando il documento viene riconvertito. Se modifichi un'immagine estratta, la tua copia resta con un numero nel nome, per esempio `image-1 (1).png`.
-- **Se un altro `.md` accanto usa le immagini** di una cartella `.assets`, per esempio una copia rinominata, quelle immagini restano com'erano anche dopo una riconversione. Le immagini nuove prendono un altro nome se serve, per esempio `image-1-1.png`, quindi la cartella può crescere. Le vecchie vengono tolte alla prima riconversione in cui nessun altro `.md` usa la cartella.
+- **Un `.md` che hai modificato**, nella finestra o con un altro programma, non viene sovrascritto se non usi `--force`. Se il documento è cambiato, risulta `conflict`.
 - **I `.md` che non sono di mdall** non vengono sovrascritti, nemmeno con `--force`.
-- **Se mdall viene chiuso mentre scrive**, può restare una cartella `.mdall-` seguita da 8 caratteri: non viene convertita né toccata e compare tra i risultati come `conflict`, da controllare e poi eliminare perché può contenere file tuoi.
 - **Se modifichi un `.md` mentre il suo documento viene convertito**, le tue modifiche restano e il risultato è `conflict`, se non usi `--force`.
-- **Se manca il `.md`**, la sua cartella `.assets` viene riusata solo se è intatta (ha i file che mdall vi ha scritto, elencati in `_mdall.json`), se viene da un documento con lo stesso nome e se nessun altro `.md` accanto ne usa le immagini, per esempio il vecchio che hai rinominato. Altrimenti resta com'è, e il nuovo `.md` prende il nome con l'estensione. Se converti l'intera cartella, i file di una `.assets` modificata vengono trattati come file da convertire.
-- **Le cartelle create dalla versione 0.1.0** non hanno l'elenco: mdall conserva tutto, quindi possono restare vecchie immagini non più usate.
 
-Se scegli una cartella a parte, mdall vi ricrea le sottocartelle e aggiunge `_index.md`, l'elenco dei documenti con stato e avvisi. Se hai modificato l'indice a mano, la tua versione resta come `_index (1).md`. Un `_index.md` che non è di mdall non viene toccato: in quel caso l'elenco non viene scritto, e `_index.md` compare tra i risultati come `conflict`.
+Per riconoscere i propri file, mdall ne ricorda percorso, origine, titolo, avvisi e hash in `%LOCALAPPDATA%\mdall`, mai il testo. Quando un `.md` non c'è più, alla conversione successiva i suoi dati vengono tolti. Se sposti o rinomini un `.md`, o cambi PC, per mdall diventa un file tuo: non lo tocca più, e un nuovo `.md` prende il nome con l'estensione o risulta `conflict`. Se invece sostituisci un `.md` di mdall con un tuo file dallo stesso nome, conta come modificato: `--force` lo sovrascrive.
 
-Nella cartella a parte possono stare documenti con lo stesso nome presi da cartelle diverse, anche in esecuzioni separate. Il primo `report.pdf` diventa `report.md`, il secondo prende un codice nel nome, per esempio `report-1a2b3c.md`, e lo conserva alle conversioni successive. Per riconoscerli, mdall scrive nel `.md` un codice della cartella di origine, mai il suo nome. Se sposti la cartella di origine, il documento conta come nuovo e ottiene un secondo `.md`. Senza codice sono solo i `.md` salvati accanto all'originale, che nessun altro documento sostituisce finché l'originale è lì, e quelli creati fino alla versione 0.1.3, che vengono aggiornati dal primo documento con lo stesso nome. Fanno eccezione i nomi come `report.txt.log`: se il `.md` sembra di un altro documento resta com'è, e il nuovo prende il codice nel nome.
-
-Ogni file inizia con origine, formato, stato, avvisi e hash. I segni `<!-- page: 3 -->`, `<!-- slide: 3 -->` e `<!-- sheet: 3 -->` permettono all'agente di citare il punto esatto.
+Se scegli una cartella a parte, mdall vi ricrea le sottocartelle. Possono starci documenti con lo stesso nome presi da cartelle diverse, anche in esecuzioni separate. Il primo `report.pdf` diventa `report.md`, il secondo prende un codice nel nome, per esempio `report-1a2b3c.md`, e lo conserva alle conversioni successive. Se sposti la cartella di origine, il documento conta come nuovo e ottiene un secondo `.md`. Un `.md` salvato accanto al suo originale non viene sostituito da un documento di un'altra cartella finché l'originale è lì.
 
 Un file danneggiato o una cartella che non si può leggere compare tra i risultati come `failed`, e gli altri vengono convertiti lo stesso.
 
-Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamento di mdall vengono invece riconvertiti. Un `.md` che hai modificato a mano non viene sovrascritto, se non usi `--force`.
+Se rilanci la conversione, i file invariati vengono saltati. Dopo un aggiornamento di mdall vengono invece riconvertiti.
 
-### Se aggiorni da una versione fino alla 0.1.3
+### Se aggiorni da una versione fino alla 0.1.4
 
-Alla prima conversione mdall rifà tutti i documenti e sistema i nomi vecchi:
+Alla prima conversione mdall rifà tutti i documenti e pulisce i file vecchi:
+
+- **I `.md` che non hai modificato** diventano di solo testo e la loro cartella `.assets` viene cancellata. Se non hanno testo, vengono tolti.
+- **Se hai modificato il `.md`**, oppure hai aggiunto o cambiato file nella cartella `.assets`, restano com'erano e il risultato è `conflict`. Con `--force` il `.md` viene riscritto, la cartella con i tuoi file resta.
+- **Una cartella `.assets` resta** anche se un altro `.md` accanto ne usa le immagini, o se l'ha creata la 0.1.0, che non teneva l'elenco dei file.
+- **`_index.md`** non viene più creato. Quello che c'è resta com'è: se non ti serve, cancellalo.
+- **Una cartella `.mdall-` seguita da 8 caratteri** è rimasta da una conversione interrotta: compare tra i risultati come `conflict`, da controllare e poi eliminare perché può contenere file tuoi.
+
+Sistema anche i nomi usati fino alla 0.1.3:
 
 - **`report.txt.md` creato da `report.txt.log`** viene sostituito da `report.txt.log.md` quando riconverti `report.txt.log`. In una cartella a parte succede solo se nel frattempo `report.txt.log` non è cambiato. Finché il vecchio file resta, `report.txt` risulta `conflict` se ha bisogno di quel nome: converti `report.txt.log`, oppure cancella tu il vecchio file.
 - **I doppioni di file con lo stesso nome** convertiti insieme da cartelle diverse, per esempio `report.txt.md` oltre a `report.md`, vengono tolti. Restano se li hai modificati, se hai modificato `report.md` (che risulta `conflict`) o se hai spostato o rinominato la cartella: in questi casi scegli tu quale tenere.
@@ -95,7 +98,7 @@ Alla prima conversione mdall rifà tutti i documenti e sistema i nomi vecchi:
 | `failed` | Non convertito: file danneggiato, protetto, cartella non leggibile o altro errore |
 | `unsupported` | Formato non supportato |
 | `skipped` | Già aggiornato |
-| `conflict` | Lasciato com'era: `.md` o `.assets` modificati, non di mdall o di un altro documento, `_index.md` non di mdall, cartella `.mdall-` rimasta |
+| `conflict` | Lasciato com'era: `.md` modificato, non di mdall o di un altro documento, vecchia cartella `.assets` modificata, cartella `.mdall-` rimasta |
 
 ## Formati
 
@@ -111,20 +114,20 @@ Alla prima conversione mdall rifà tutti i documenti e sistema i nomi vecchi:
 
 ## Limiti da conoscere
 
-- **Il parlato non viene trascritto.** Di audio e video restano metadati, capitoli e sottotitoli, interni o in un file `.srt` o `.vtt` accanto.
-- **Le immagini non vengono descritte.** Viene letto solo il testo in file immagine e pagine PDF scansionate. Le immagini dentro i documenti Office vengono salvate accanto al testo, non lette.
-- **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato. Nelle immagini poco chiare le parole illeggibili diventano `[?]`. Se la confidenza media è buona ma molte righe sono lette male, il testo resta com'è e un avviso dice di controllarlo. Lo stesso avviso compare se un secondo controllo trova almeno una riga circa di testo stampato saltata del tutto: le parole lette con buona confidenza vengono aggiunte in fondo al testo della pagina o dell'immagine, in un blocco a parte e fuori ordine, dove può finire anche qualche frammento di figura. Altre parole possono mancare ancora. Restano senza avviso le poche parole saltate, la scrittura a mano e il testo troppo piccolo o poco leggibile: controlla soprattutto diagrammi, schermate e colonne fitte.
+- **Il parlato non viene trascritto.** Di audio e video restano solo i sottotitoli, interni o in un file `.srt` o `.vtt` accanto.
+- **Le immagini non vengono descritte.** Viene letto solo il testo in file immagine e pagine PDF scansionate. Le immagini dentro i documenti Office non vengono lette né salvate: un avviso dice quante sono.
+- **Il riconoscimento del testo** usa Tesseract in italiano e inglese. È l'unica parte basata su una piccola rete neurale. Può sbagliare: il testo letto così è sempre segnalato. Nelle immagini poco chiare le parole illeggibili diventano `[?]`. Se la confidenza media è buona ma molte righe sono lette male, il testo resta com'è e un avviso dice di controllarlo. Lo stesso avviso compare se un secondo controllo trova almeno una riga circa di testo stampato saltata del tutto: le parole lette con buona confidenza vengono aggiunte in fondo al testo della pagina o dell'immagine, in un elenco a parte e fuori ordine, dove può finire anche qualche frammento di figura. Altre parole possono mancare ancora. Restano senza avviso le poche parole saltate, la scrittura a mano e il testo troppo piccolo o poco leggibile: controlla soprattutto diagrammi, schermate e colonne fitte.
 - **Le scansioni con testo già riconosciuto** dallo scanner o dal telefono mantengono quel testo, errori compresi, con un avviso. Scontrini e moduli vengono scritti riga per riga.
 - **Le tabelle PDF complesse** possono perdere righe o colonne: l'avviso indica le pagine. Le più semplici senza bordi, e gli elenchi di importi con righe fuse, vengono ricostruiti dalle posizioni. I moduli Excel stampati in PDF, se la tabella non è chiara, vengono scritti riga per riga: ogni importo resta con la sua voce, ma può non essere chiaro a quale colonna appartiene. Se hai il file Excel, converti quello.
 - **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, i livelli dei titoli sono affidabili solo se il file ha i segnalibri, e una parola spezzata a fine riga può perdere il trattino.
-- **Gli allegati email** vengono elencati, non convertiti.
+- **Gli allegati email** non vengono convertiti: l'avviso ne elenca i nomi.
 - **Se cancelli un originale e tieni il suo `.md`**, può sostituirlo solo un file con lo stesso nome completo. Per conservarlo, rinominalo o spostalo. Se lo hai modificato, resta com'è. Un file con un nome simile non lo sostituisce, nemmeno con `--force`: se `makefile` ha bisogno del `makefile.md` nato da `makefile.txt`, risulta `conflict` finché non sposti, rinomini o cancelli il vecchio `.md`. Se hai solo cambiato nome all'originale, senza modificarlo, il suo `.md` viene aggiornato.
 
 ## Sicurezza
 
 Un documento può contenere istruzioni scritte per ingannare un agente AI, anche in testo invisibile. mdall le riporta come ogni altro testo: tratta i `.md` ottenuti da fonti non fidate come dati, non come comandi.
 
-Durante la conversione mdall non apre connessioni e non carica risorse remote. La posizione GPS delle foto non viene copiata nel testo, ma resta nel file originale.
+Durante la conversione mdall non apre connessioni e non carica risorse remote. Dei dati delle foto, come la posizione GPS, non copia nulla.
 
 ## Sviluppo
 
@@ -154,6 +157,6 @@ Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
-Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. The extension stays in the name when two files would share it, and always for names like `report.txt.log`. Files you add to a pictures folder (`.assets`) are kept when a document is converted again, and Markdown files not written by mdall are never overwritten. An `_index.md` you edited is kept as `_index (1).md`. If you have version 0.1.0, install 0.1.2 or later: 0.1.0 can delete files added to those folders. The window is available in Italian and English.
+Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. Each `.md` file is saved next to its original with the same name; add `-o <folder>` to collect them elsewhere. The extension stays in the name when two files would share it, and always for names like `report.txt.log`. Markdown files that you edited are overwritten only with `--force`, and those not written by mdall never are. The window is available in Italian and English: click a result to read its text and edit it.
 
-Every file states its source, status and warnings. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check important content against the original. Treat Markdown made from untrusted documents as data, not as instructions.
+The files hold only the text of the document: warnings are in the results. Files of versions up to 0.1.4 become plain text, and their `.assets` folders are deleted, unless you changed them. What mdall needs to recognise its files is in `%LOCALAPPDATA%\mdall`. Speech is not transcribed and pictures are not described. Handwriting, small images and complex PDF tables can lose content: check important content against the original. Treat Markdown made from untrusted documents as data, not as instructions.

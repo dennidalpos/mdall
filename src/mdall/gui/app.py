@@ -11,13 +11,13 @@ from pathlib import Path
 # Set before NiceGUI loads, or it creates its folder in the current directory.
 os.environ.setdefault("NICEGUI_STORAGE_PATH", str(Path(tempfile.gettempdir()) / "mdall-ui"))
 
-from nicegui import app, ui
+from nicegui import app, core, ui
+from nicegui.native import native
 
 from .guard import LocalOnly
 from .i18n import TEXTS, system_language
-from .session import Session, beginning
+from .session import Session, TextFile
 
-PREVIEW = 100_000
 PAGE = 50
 ICON = Path(__file__).with_name("mdall.ico")
 COLORS = {
@@ -68,27 +68,92 @@ def open_path(path: str) -> None:
         ui.notify(t("missing", path=path), type="warning")
 
 
+async def ask(question: str, *answers: str) -> str | None:
+    """Show a question. The answers are names of texts, the first one is the suggested one."""
+    with ui.dialog(value=True) as dialog, ui.card().style("max-width: 460px"):
+        ui.label(question)
+        with ui.row().classes("w-full justify-end gap-2"):
+            for answer in reversed(answers):
+                button = ui.button(t(answer), on_click=lambda answer=answer: dialog.submit(answer))
+                button.props("no-caps unelevated autofocus" if answer == answers[0] else "no-caps flat")
+    try:
+        return await dialog
+    finally:
+        dialog.delete()
+
+
+def warn_on_quit(unsaved: bool) -> None:
+    """Closing the window asks first. The window lives in another process, which takes only calls of its methods."""
+    if native.method_queue:
+        native.method_queue.put(("__setattr__", ("confirm_close", unsaved), {}))
+
+
 def preview(row: dict) -> None:
     if not row["output"]:
         return
     try:
-        text = beginning(row["output"], PREVIEW + 1)
+        file = TextFile.open(row["output"])
     except OSError:
         ui.notify(t("missing", path=row["output"]), type="warning")
         return
-    with ui.dialog(value=True) as dialog, ui.card().classes("w-full").style("max-width: 960px; height: 85vh"):
+
+    def unsaved() -> bool:
+        return editor.value != file.text
+
+    def follow() -> None:
+        save_button.set_enabled(unsaved())
+        state.set_text(t("unsaved") if unsaved() else "")
+        warn_on_quit(unsaved())
+
+    async def save() -> bool:
+        if file.lossy or not unsaved():
+            return True
+        try:
+            if file.changed_outside() and await ask(t("changed_outside"), "cancel", "overwrite") != "overwrite":
+                return False
+            file.save(editor.value)
+        except OSError as e:
+            ui.notify(t("not_saved", error=e.strerror or str(e)), type="negative", timeout=8000)
+            return False
+        follow()
+        state.set_text(t("saved"))
+        return True
+
+    async def close() -> None:
+        if unsaved():
+            answer = await ask(t("ask_save", name=file.path.name), "save", "discard", "cancel")
+            if answer not in ("save", "discard") or (answer == "save" and not await save()):
+                return
+        warn_on_quit(False)
+        dialog.close()
+
+    async def open_outside() -> None:
+        if await save():
+            open_path(row["output"])
+
+    with (
+        # Only `close` closes it, so that no text is lost with Esc or a click outside.
+        ui.dialog(value=True).props("persistent no-shake") as dialog,
+        ui.card().classes("w-full").style("max-width: 960px; height: 85vh") as card,
+    ):
         dialog.on("hide", dialog.delete)
+        # The first Esc closes the search panel of the editor, if it is open.
+        card.on("keydown.esc", close, js_handler="(e) => { if (!e.defaultPrevented) emit(); }")
         with ui.row().classes("w-full items-center no-wrap"):
             ui.label(Path(row["output"]).name).classes("text-lg path grow")
-            ui.button(t("open_file"), icon="open_in_new", on_click=lambda: open_path(row["output"])).props("flat no-caps")
-            ui.button(icon="close", on_click=dialog.close).props(f'flat round aria-label="{t("close")}"')
+            state = ui.label().classes("quiet").props('role="status"')
+            save_button = ui.button(t("save"), icon="save", on_click=save).props("unelevated no-caps")
+            save_button.set_visibility(not file.lossy)
+            save_button.set_enabled(False)
+            ui.button(t("open_file"), icon="open_in_new", on_click=open_outside).props("flat no-caps")
+            ui.button(icon="close", on_click=close).props(f'flat round aria-label="{t("close")}"')
         if row["codes"]:
             ui.label(describe(row)).classes("quiet")
-        with ui.scroll_area().classes("w-full grow"):
-            # The source as plain text: it is what an agent reads, and nothing in a document can run or load here.
-            ui.label(text[:PREVIEW]).classes("md-source")
-            if len(text) > PREVIEW:
-                ui.label(t("preview_cut", n=PREVIEW)).classes("quiet")
+        if file.lossy:
+            ui.label(t("read_only")).classes("warning")
+        # The source as plain text: it is what an agent reads, and nothing in a document can run or load here.
+        editor = ui.codemirror(file.text, on_change=follow, keymap={"Mod-s": save}, line_wrapping=True)
+        editor.classes("md-source w-full grow").set_enabled(not file.lossy)
 
 
 @ui.refreshable
@@ -298,11 +363,13 @@ def main() -> None:
     app.add_middleware(LocalOnly)
     app.native.on("drop", dropped)
     app.on_shutdown(session.close)
+    core.sio.eio.max_http_buffer_size = 100_000_000  # or pasting a long text would cut the connection with the window
     options = {"reload": False, "show": False, "dark": None, "favicon": ICON, "title": "mdall", "show_welcome_message": False}
     if args.serve:
         ui.run(host="127.0.0.1", port=args.serve, **options)
     else:
         app.native.window_args["min_size"] = (820, 600)
+        app.native.start_args["localization"] = {"global.quitConfirmation": t("ask_quit")}
         ui.run(host="127.0.0.1", native=True, window_size=(1180, 780), **options)
 
 

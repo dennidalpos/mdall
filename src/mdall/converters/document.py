@@ -8,7 +8,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from ..core.models import ASSET_SCHEME, ConversionError, Job, Options, Result
+from ..core.models import ConversionError, Job, Options, Result
 from ..core.textio import decode
 
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -20,6 +20,8 @@ _RENAME = {"tsv": "csv", "oga": "ogg"}
 _TEXTUAL = {"csv", "tsv", "tex", "latex", "adoc", "asciidoc", "ics", "ical", "wiki", "wikitext"}
 _UNIT = {"ppt": "slide", "pps": "slide", "pot": "slide", "odp": "slide", "otp": "slide", "key": "slide",
          "xls": "sheet", "xlt": "sheet", "ods": "sheet", "ots": "sheet", "num": "sheet"}  # fmt: skip
+# What the library writes where it has no text.
+_PLACEHOLDER = re.compile(r"<!-- (?:image|formula-not-decoded|missing-text) -->")
 _FORMULA = re.compile(rb"<f\b[^>]*(?:/>|>[^<]*</f>)\s*(?:<v\s*/>|<v></v>)?\s*</c>")
 
 
@@ -33,7 +35,7 @@ def _converter():
     return DocumentConverter(
         format_options={
             InputFormat.HTML: HTMLFormatOption(backend_options=HTMLBackendOptions(infer_furniture=False)),
-            InputFormat.EMAIL: EmailFormatOption(backend_options=EmailBackendOptions(list_attachments=True)),
+            InputFormat.EMAIL: EmailFormatOption(backend_options=EmailBackendOptions(list_attachments=False)),
         }
     )
 
@@ -85,29 +87,17 @@ def convert_bytes(data: bytes, stem: str, ext: str) -> Result:
     if ext[:2] in ("do", "od", "ot"):
         _tidy_spaces(document)
 
-    for number, picture in enumerate(document.pictures, 1):
-        try:
-            image = picture.get_image(document)
-        except Exception:
-            image = None
-        if image is None:
-            continue
-        name = f"image-{number}.png"
-        buffer = io.BytesIO()
-        (image if image.mode in ("RGB", "RGBA", "L") else image.convert("RGBA")).save(buffer, "PNG")
-        result.assets[name] = buffer.getvalue()
-        picture.image.uri = Path(f"mdall-asset/{name}")
-
     def export(layer: ContentLayer, page: int | None = None) -> str:
         text = document.export_to_markdown(
-            image_mode=ImageRefMode.REFERENCED,
+            image_mode=ImageRefMode.PLACEHOLDER,
+            image_placeholder="",
             included_content_layers={layer},
             page_no=page,
             escape_html=False,
             escape_underscores=False,
             compact_tables=True,
         )
-        return re.sub(r"\]\(<?mdall-asset[/\\]([^)>]+)>?\)", rf"]({ASSET_SCHEME}\1)", text).strip()
+        return re.sub(r"\n{3,}", "\n\n", _PLACEHOLDER.sub("", text)).strip()
 
     whole = export(ContentLayer.BODY)
     unit = _UNIT.get(ext[:3])
@@ -115,37 +105,29 @@ def convert_bytes(data: bytes, stem: str, ext: str) -> Result:
     names = [g.name for g in document.groups if g.label == "sheet"] if unit == "sheet" else []
     parts = []
     for i, page in enumerate(pages):
-        text = export(ContentLayer.BODY, page)
-        heading = f"<!-- {unit}: {page} -->"
-        if len(names) == len(pages):
-            heading += f"\n\n## {names[i]}"
-        notes = export(ContentLayer.NOTES, page)
-        if notes:
-            text += f"\n\n**Speaker notes:** {notes}" if unit == "slide" else f"\n\n**Comments:** {notes}"
-        parts.append(f"{heading}\n\n{text}".strip())
-    by_page = "\n\n".join(parts)
+        name = f"## {names[i]}" if len(names) == len(pages) else ""
+        parts += [name, export(ContentLayer.BODY, page), export(ContentLayer.NOTES, page)]
+    by_page = "\n\n".join(filter(None, parts))
     # Items without a position are not in any page. Prefer the whole text if some are missing.
     if pages and len(re.findall(r"\w+", by_page)) >= len(re.findall(r"\w+", whole)):
         result.markdown = by_page
-        result.metadata[f"{unit}s"] = len(pages)
     else:
         result.markdown = whole
         if notes := export(ContentLayer.NOTES):
-            result.markdown += f"\n\n## Comments and notes\n\n{notes}"
+            result.markdown += f"\n\n{notes}"
     if furniture := export(ContentLayer.FURNITURE):
         if ext.startswith("do"):
-            result.markdown += f"\n\n## Page headers and footers\n\n{furniture}"
+            result.markdown += f"\n\n{furniture}"
         else:
             words = len(furniture.split())
             result.warn("boilerplate_omitted", f"Left out {words} words marked as header, footer or navigation")
 
     if title := re.search(r"^#{1,2} +(.+)$", whole, re.M):
         result.title = title[1].strip()
-    if result.assets:
-        result.warn("images_not_read", f"{len(result.assets)} images saved next to the text, not read or described")
+    if images := sum(picture.image is not None for picture in document.pictures):
+        result.warn("images_not_read", f"{images} images left out, not read or described")
     if ext in ("eml", "msg") and (names := attachments(data, ext)):
-        result.metadata["attachments"] = names
-        result.warn("attachments_not_converted", f"Attachments listed but not converted: {', '.join(names)}")
+        result.warn("attachments_not_converted", f"Attachments not converted: {', '.join(names)}")
     if ext.startswith("xl") and (count := _uncalculated(data)):
         result.warn("formula_without_value", f"{count} formulas have no saved result. Open and save the file in Excel")
     if not result.markdown.strip():

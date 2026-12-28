@@ -12,13 +12,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "src")]
-
-
-def body(path: Path) -> str:
-    return path.read_text("utf-8").split("\n---\n", 1)[1]
 
 
 def main(program: str) -> None:
@@ -31,12 +28,15 @@ def main(program: str) -> None:
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PYTHON", "JAVA", "VIRTUAL_ENV", "MDALL"))}
     clean["PATH"] = f"{windows}\\System32;{windows}"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        clean["LOCALAPPDATA"] = tmp  # not the data of the installed app
         source, ours, theirs = samples.build(Path(tmp) / "in"), Path(tmp) / "ours", Path(tmp) / "theirs"
         command = [str(Path(program).resolve()), "convert", str(source), "-o", str(theirs), "--json"]
         done = subprocess.run(command, capture_output=True, env=clean, check=False)
         got = {f["source"]: f for f in json.loads(done.stdout)["files"]}
         problems = []
-        for expected in Runner().run([source], ours):
+        with mock.patch.dict(os.environ, LOCALAPPDATA=tmp):
+            wanted = Runner().run([source], ours)
+        for expected in wanted:
             packaged = got.get(expected.source, {})
             if packaged.get("status") != expected.status.value:
                 problems.append(
@@ -44,7 +44,7 @@ def main(program: str) -> None:
                 )
             elif expected.output:
                 rel = Path(expected.output).relative_to(ours.resolve())
-                if body(ours / rel) != body(theirs / rel):
+                if (ours / rel).read_bytes() != (theirs / rel).read_bytes():
                     problems.append(f"{expected.source}: different text")
     if problems:
         raise SystemExit("The package does not match the source code:\n" + "\n".join(problems))

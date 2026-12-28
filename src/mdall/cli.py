@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import multiprocessing
+import os
 import sys
 from collections import Counter
 from enum import StrEnum
@@ -28,6 +30,16 @@ class Ocr(StrEnum):
     off = "off"
 
 
+def say(text: str) -> None:
+    """Print. If the program that reads the output was closed, as with `| head -1`, go on without printing."""
+    try:
+        typer.echo(text)
+    except OSError as e:
+        if e.errno not in (errno.EPIPE, errno.EINVAL):  # Windows says EINVAL
+            raise
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
 @app.command()
 def convert(
     inputs: Annotated[list[Path], typer.Argument(exists=True, help="Files or folders to convert.")],
@@ -47,9 +59,9 @@ def convert(
 
     def show(event: str, job: Job, outcome: Outcome | None) -> None:
         if event == "finished" and outcome and not as_json:
-            typer.echo(f"{outcome.status.value:<11} {outcome.source}" + (f"  ({outcome.error})" if outcome.error else ""))
+            say(f"{outcome.status.value:<11} {outcome.source}" + (f"  ({outcome.error})" if outcome.error else ""))
             for warning in outcome.warnings if outcome.status is not Status.SKIPPED else ():
-                typer.echo(f"{'':<11}   {warning}")
+                say(f"{'':<11}   {warning}")
 
     runner = Runner(Options(ocr.value, languages, timeout, force), workers)
     outcomes = runner.run(inputs, output, show)
@@ -60,9 +72,9 @@ def convert(
             "summary": dict(count),
             "files": [o.as_dict() for o in outcomes],
         }
-        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        say(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
-        typer.echo(", ".join(f"{n} {s}" for s, n in count.items()) or "Nothing to convert")
+        say(", ".join(f"{n} {s}" for s, n in count.items()) or "Nothing to convert")
     if count[Status.CANCELLED]:
         raise typer.Exit(EXIT_CANCELLED)
     if count[Status.FAILED] or count[Status.UNSUPPORTED] or count[Status.CONFLICT]:
@@ -76,13 +88,13 @@ def formats() -> None:
     for ext, key in EXTENSIONS.items():
         groups.setdefault(key, []).append(ext)
     for key, extensions in groups.items():
-        typer.echo(f"{key}: {' '.join(extensions)}")
+        say(f"{key}: {' '.join(extensions)}")
 
 
 @app.command()
 def version() -> None:
     """Print the version."""
-    typer.echo(__version__)
+    say(__version__)
 
 
 def main() -> None:

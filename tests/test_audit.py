@@ -9,16 +9,15 @@ import subprocess
 import sys
 import tarfile
 import zipfile
-from dataclasses import replace
 from pathlib import Path
 
+import older
 import pytest
 from conftest import convert
 from PIL import Image, ImageDraw, ImageFont, TiffImagePlugin
 from typer.testing import CliRunner
 
-from mdall import cli
-from mdall.core import Options, Runner, writer
+from mdall.core import Options, Runner, records, writer
 from mdall.core.models import ConversionError, Result
 from mdall.core.resources import long_path, plain_path
 from mdall.core.runner import plan
@@ -104,7 +103,6 @@ def test_invalid_unicode_in_a_file_name(tmp_path):
     (tmp_path / "in").mkdir()
     (tmp_path / "in" / "a\ud800.exe").write_bytes(b"\x00\x01")
     assert list(statuses(convert(tmp_path / "in", tmp_path / "out")).values()) == ["unsupported"]
-    assert "a?.exe" in (tmp_path / "out" / "_index.md").read_text("utf-8")
 
 
 def test_output_folder_that_holds_the_sources(tmp_path):
@@ -139,61 +137,6 @@ def test_folder_that_cannot_be_read_is_reported(tmp_path):
     assert statuses(done) == {"chiusa": "failed", "ok.txt": "ok"}
     assert done.outcomes["chiusa"].error_code == "unreadable"
     assert statuses(alone) == {"chiusa": "failed"}
-
-
-def test_edited_index_is_kept_as_a_copy(tmp_path):
-    source, out = tmp_path / "in", tmp_path / "out"
-    source.mkdir()
-    (source / "a.txt").write_text("x", "utf-8")
-    index = out / "_index.md"
-    convert(source, out)
-    for note in ("prima nota", "seconda nota"):
-        index.write_text(index.read_text("utf-8") + note, "utf-8")
-        convert(source, out)
-    convert(source, out)  # not edited: no other copy
-    assert sorted(p.name for p in out.iterdir()) == ["_index (1).md", "_index (2).md", "_index.md", "a.md"]
-    assert "prima nota" in (out / "_index (1).md").read_text("utf-8")
-    assert "seconda nota" in (out / "_index (2).md").read_text("utf-8")
-    assert "1 documents" in index.read_text("utf-8")
-
-
-def test_index_that_cannot_be_written(tmp_path):
-    source, out = tmp_path / "in", tmp_path / "out"
-    source.mkdir()
-    (source / "a.txt").write_text("x", "utf-8")
-    convert(source, out)
-    (out / "_index.md").chmod(0o444)
-    seen = []
-    try:
-        outcomes = Runner(Options()).run([source], out, lambda event, job, _: seen.append((event, job.rel)))
-    finally:
-        (out / "_index.md").chmod(0o666)
-    assert [(o.source, o.status, o.error_code) for o in outcomes] == [
-        ("a.txt", "skipped", None),
-        ("_index.md", "failed", "index_not_written"),
-    ]
-    assert ("finished", "_index.md") in seen
-
-
-@pytest.mark.parametrize("force", [[], ["--force"]])
-def test_index_of_someone_else_is_reported(tmp_path, force):
-    source, out = tmp_path / "in", tmp_path / "out"
-    source.mkdir()
-    out.mkdir()
-    (source / "a.txt").write_text("x", "utf-8")
-    theirs = b"# my notes\r\n\xe8\r\n"  # not UTF-8: it must not even be read and written back
-    (out / "_index.md").write_bytes(theirs)
-    command = ["convert", str(source), "-o", str(out), *force]
-    run = CliRunner().invoke(cli.app, [*command, "--json"])
-    assert run.exit_code == 3
-    index = json.loads(run.output)["files"][-1]
-    assert (index["source"], index["status"], index["error_code"]) == ("_index.md", "conflict", "index_not_ours")
-    assert index["output"] == str(out.resolve() / "_index.md")
-    run = CliRunner().invoke(cli.app, command)
-    assert run.exit_code == 3
-    assert "conflict    _index.md  (" in run.output
-    assert (out / "_index.md").read_bytes() == theirs
-    assert sorted(p.name for p in out.iterdir()) == ["_index.md", "a.md"]
 
 
 def test_images_with_16_bits_and_without_resolution(tmp_path):
@@ -264,18 +207,14 @@ def tagged(source: Path) -> str:
 
 
 def bodies(out: Path) -> dict[str, str]:
-    found = {p.relative_to(out).as_posix(): p.read_text("utf-8") for p in out.rglob("*.md") if p.name != writer.INDEX}
-    return {name: text.split("\n---\n\n", 1)[1].strip() for name, text in found.items()}
+    found = {p.relative_to(out).as_posix(): p.read_text("utf-8") for p in out.rglob("*.md")}
+    return {name: older.without_header(text).strip() for name, text in found.items()}
 
 
 def without_folder(path: Path) -> None:
     """Make the file as earlier versions did."""
-    lines = path.read_text("utf-8").splitlines(keepends=True)
-    text = "".join(line for line in lines if not line.startswith("source_folder_id: "))
-    text = writer._HASH_LINE.sub(f"output_sha256: {writer._seal(text)}", text, count=1)
-    path.write_text(text, "utf-8", newline="\n")
-    header, untouched = writer.read_header(path)
-    assert untouched and "source_folder_id" not in header
+    about = {key: value for key, value in writer.read_header(path)[0].items() if key != "source_folder_id"}
+    older.write(path, older.without_header(path.read_text("utf-8")).strip(), about)
 
 
 @pytest.fixture
@@ -367,6 +306,7 @@ def test_foreign_file_with_the_tagged_name_is_kept(pair, force):
     (out / f"{tagged(b)}.md").write_text("mio", "utf-8")
     assert send(out, b, force=force) == [(f"{tagged(b)}.txt.md", "ok")]
     assert (out / f"{tagged(b)}.md").read_text("utf-8") == "mio"
+    records.forget(out / f"{tagged(b)}.txt.md")
     (out / f"{tagged(b)}.txt.md").write_text("mio", "utf-8")
     assert send(out, b, force=force) == [(f"{tagged(b)}.txt.md", "conflict")]
     assert (out / f"{tagged(b)}.txt.md").read_text("utf-8") == "mio"
@@ -441,19 +381,8 @@ def beside(*sources: Path) -> list[tuple[str, str]]:
 
 def written_before(source: Path, name: str, text: str, label: str = "", out: Path | None = None) -> Path:
     """A Markdown file with a picture as an earlier version wrote it, for a document that had a namesake in the run."""
-    label = label or f"{tagged(source)}.txt"
-    (job,) = plan([source], out)
-    result = Result(f"{text}\n\n![](mdall-asset:i.png)", "test", assets={"i.png": text.encode()})
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(writer, "_drop_old_name", lambda *_: None)  # those versions did not know the other as theirs
-        path, _ = writer.write(replace(job, target=job.folder / name), result, "txt", writer.sha256(source), "0")
-    old = path.read_text("utf-8").replace(f"source: {source.name}\n", f"source: {label}\n", 1)
-    path.write_text(writer._HASH_LINE.sub(f"output_sha256: {writer._seal(old)}", old, count=1), "utf-8", newline="\n")
-    header, untouched = writer.read_header(path)
-    assert untouched and header["source"] == label
-    if out:
-        without_folder(path)
-    return path
+    about = {"source": label or f"{tagged(source)}.txt", "source_sha256": writer.sha256(source), "fingerprint": "0"}
+    return older.write((out or source.parent) / name, text, about, {"i.png": text.encode()})
 
 
 def content(*folders: Path) -> dict[Path, bytes]:
@@ -487,8 +416,7 @@ def test_the_text_does_not_depend_on_a_namesake_in_the_run(tmp_path):
     done = Runner(Options(), workers=2).run(archives)
     assert len({o.source for o in done}) == len(done) == 4
     for archive in archives:
-        text = archive.with_suffix(".md").read_text("utf-8")
-        assert "\nsource: dati.zip\n" in text and "\n# dati.zip\n" in text and "`dati.zip.contents`" in text
+        assert not archive.with_suffix(".md").exists()
         inner = archive.with_name("dati.zip.contents") / "a.md"
         assert writer.read_header(inner)[0]["source"] == "dati.zip!/a.txt"
 
@@ -659,7 +587,7 @@ def test_old_name_of_two_extensions_is_replaced(logs):
     old = written_before(log, "report.txt.md", "vecchio", log.name, out)
     # All together: report.txt waits until its name is free.
     assert {str(o.status) for o in Runner(Options(), workers=4).run([*others, log], out)} == {"ok"}
-    assert bodies(there).keys() - {"_index.md"} == {"report.txt.log.md", "report.txt.md", "report.csv.md"}
+    assert bodies(there).keys() == {"report.txt.log.md", "report.txt.md", "report.csv.md"}
     assert bodies(there)["report.txt.md"] == "testo txt" and not writer.assets_of(old).exists()
     assert {str(o.status) for o in Runner(Options(), workers=4).run([*others, log], out)} == {"skipped"}
 
@@ -941,13 +869,12 @@ def test_archives_with_the_same_name_in_two_runs(tmp_path):
         assert notes() == want
         for source in sources:
             assert set(statuses(convert(source, out)).values()) == {"skipped"}
-    # Only the Markdown file of the first archive is gone: what it held is not overwritten.
-    (out / "x.md").unlink()
+    # Nobody knows any more whose folder it is: what the first archive held is not overwritten.
+    records.forget(out / "x.md")
     third = archive(tmp_path / "Neri", "Neri")
     convert(third, out)
     assert want.items() <= notes().items()
     assert len(notes()) == 6
-    assert not any(name in p.read_text("utf-8").split("\n---\n")[0] for p in out.rglob("*.md") for name in ("Verdi", "Neri"))
 
 
 def leftover(folder: Path, name: str = ".mdall-0a1b2c3d") -> Path:
@@ -987,6 +914,15 @@ def test_left_folder_given_as_input(tmp_path):
     assert snapshot(left) == before
 
 
+def test_left_folder_beside_a_single_file_is_reported(tmp_path):
+    left = leftover(tmp_path)
+    before = snapshot(left)
+    files = [document(tmp_path, name, "x") for name in ("a.txt", "b.txt")]
+    done = {o.source: (str(o.status), o.error_code) for o in Runner(Options()).run(files)}
+    assert done == {".mdall-0a1b2c3d": LEFT, "a.txt": ("ok", None), "b.txt": ("ok", None)}
+    assert snapshot(left) == before
+
+
 def test_left_folders_in_the_chosen_folder_are_reported(tmp_path):
     source, out = tmp_path / "in", tmp_path / "out"
     document(source, "a.txt", "x")
@@ -999,7 +935,6 @@ def test_left_folders_in_the_chosen_folder_are_reported(tmp_path):
         "out/sub/.mdall-ffffffff": LEFT,
         "a.txt": ("ok", None),
     }
-    assert "out/sub/.mdall-ffffffff" in (out / "_index.md").read_text("utf-8")
     assert [snapshot(folder) for folder in left] == before
 
 
@@ -1021,16 +956,14 @@ def test_names_that_only_look_like_a_left_folder(tmp_path):
     names = [".mdall", ".mdall-notes", ".mdall-0a1b2c3", ".mdall-0a1b2c3d4", ".mdall-0a1b2c3g", "x.mdall-0a1b2c3d"]
     for name in names:
         document(tmp_path / name, "a.txt", "x")
-    document(tmp_path, ".mdall-ffffffff", "a file, not a folder")
+    document(tmp_path, ".mdall-ffffffff", "a new text that did not take its place: the next run writes it again")
     found = sorted(j.rel for j in plan([tmp_path], None))
-    assert found == sorted([".mdall-ffffffff", *(f"{name}/a.txt" for name in names)])
+    assert found == sorted(f"{name}/a.txt" for name in names)
     done = convert(tmp_path)
     assert all(done.outcomes[f"{name}/a.txt"].status == "ok" for name in names)
-    assert done.outcomes[".mdall-ffffffff"].error_code != "leftover_folder"
 
 
 def test_left_folder_in_the_terminal(tmp_path, monkeypatch):
-    from typer.testing import CliRunner
 
     from mdall.cli import app
     from mdall.core import runner

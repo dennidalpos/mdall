@@ -38,10 +38,8 @@ def convert(job: Job, options: Options, ext: str) -> Result:
     if ext in ("srt", "vtt") and (lines := subtitles(text)):
         result.markdown = lines.replace("\n", "  \n")
     elif ext in ("md", "markdown"):
-        front = re.match(r"---\n(.*?)\n---\n", text.replace("\r\n", "\n"), re.S)
-        body = text.replace("\r\n", "\n")
-        result.markdown = fence(front[1], "yaml") + "\n\n" + body[front.end() :] if front else body
-        if title := re.search(r"^# +(.+?)\s*#*$", body, re.M):
+        result.markdown = text
+        if title := re.search(r"^# +(.+?)\s*#*$", text.replace("\r\n", "\n"), re.M):
             result.title = title[1]
     elif ext in ("txt", "text", "rst"):
         result.markdown = text

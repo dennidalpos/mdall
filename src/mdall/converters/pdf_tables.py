@@ -17,6 +17,8 @@ import pypdfium2 as pdfium
 from ..core.textio import squeeze, table
 
 _MAX_CHARS = 20_000
+# How PDFium writes the hyphen of a word split between two lines.
+_SPLIT = re.compile(r"[\xad\x02\ufffe]")
 
 
 @dataclass
@@ -74,7 +76,7 @@ def as_form(lines: list[Line]) -> str:
     cells = [c.text for line in lines for c in line.cells]
     if sum(len(c) for c in cells if len(c) > 45) > 0.3 * sum(map(len, cells)):
         return ""
-    return "\n".join("   ".join(c.text for c in line.cells) for line in lines)
+    return _SPLIT.sub("-", "\n".join("   ".join(c.text for c in line.cells) for line in lines))
 
 
 def _columns(block: list[Line]) -> list[tuple[float, float]]:
@@ -145,8 +147,6 @@ def _are_terms(texts: list[str]) -> bool:
     return short and named >= 0.8 * len(texts)
 
 
-# How PDFium writes the hyphen of a word split between two lines.
-_SPLIT = re.compile(r"[\xad\x02\ufffe]")
 _TABLE = re.compile(r"(?:^[ ]*\|.*(?:\n|\Z))+", re.M)
 
 
@@ -167,7 +167,7 @@ def _replace_merged(markdown: str, rows: list[list[str]]) -> str | None:
 
 def loose_form(markdown: str, lines: list[Line], text: str) -> str:
     """The page row by row, if it is a form that the layout engine left out of tables. Otherwise empty."""
-    form = _SPLIT.sub("-", as_form(lines))
+    form = as_form(lines)
     # Characters, not words: the engine puts the spaces between words in other places.
     have = Counter("".join(form.split()))
     tables = Counter("".join(_words("".join(_TABLE.findall(markdown))).elements()))

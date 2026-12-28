@@ -29,6 +29,7 @@ LOSS = {
     "no_text_found": True,
     "ocr_low_confidence": True,
     "ocr_used": False,
+    "old_pictures_kept": False,
     "scanner_text": False,
     "speech_not_transcribed": True,
     "subtitles_unreadable": True,
@@ -78,7 +79,7 @@ class Job:
     home: str = ""  # the folder of the document, also when `source` is a temporary copy from an archive
     apart: bool = False  # the Markdown goes in a chosen folder, where documents from many folders can meet
     after: str = ""  # the `rel` of a job to finish first: it may free the name of this one, see writer.assign
-    plain: str = ""  # the label for the header, if `label` has a tag that is only for the list of results
+    plain: str = ""  # the label to remember, if `label` has a tag that is only for the list of results
 
     @property
     def name(self) -> str:
@@ -88,13 +89,11 @@ class Job:
 
 @dataclass
 class Result:
-    """What a converter returns. Links to assets use ASSET_SCHEME + the asset name."""
+    """What a converter returns. Every word in `markdown` comes from the document: notes for the user are warnings."""
 
     markdown: str
     converter: str
     title: str = ""
-    assets: dict[str, bytes] = field(default_factory=dict)
-    metadata: dict = field(default_factory=dict)
     warnings: list[Warn] = field(default_factory=list)
 
     def warn(self, code: str, message: str) -> None:
@@ -125,6 +124,3 @@ class ConversionError(Exception):
         super().__init__(message)
         self.code = code
         self.unsupported = unsupported
-
-
-ASSET_SCHEME = "mdall-asset:"

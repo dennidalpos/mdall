@@ -9,6 +9,15 @@ import samples
 from mdall.core import Options, Outcome, Runner
 
 
+@pytest.fixture(scope="session", autouse=True)
+def app_data(tmp_path_factory) -> Path:
+    """The tests must not touch the data of the installed app. The processes they start use this folder too."""
+    folder = tmp_path_factory.mktemp("appdata")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("LOCALAPPDATA", str(folder))
+        yield folder
+
+
 @dataclass
 class Converted:
     source: Path

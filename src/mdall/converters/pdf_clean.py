@@ -24,19 +24,22 @@ def words(text: str) -> Counter[str]:
     return Counter(WORD.findall(text.lower()))
 
 
+def _place(line: Line) -> tuple[int, str]:
+    return round(line.y), re.sub(r"\d+", "#", " ".join(c.text for c in line.cells))
+
+
 def edges(lines: list[Line], height: float) -> list[Edge]:
     """The first and last line and those inside the margins: position, text without numbers, words."""
     margin = min(_MARGIN, height * 0.1)
     found = []
     for line in lines:
         if line in (lines[0], lines[-1]) or not margin <= line.y <= height - margin:
-            text = " ".join(c.text for c in line.cells)
-            found.append((round(line.y), re.sub(r"\d+", "#", text), words(text)))
+            found.append((*_place(line), words(" ".join(c.text for c in line.cells))))
     return found
 
 
-def running(pages: list[list[Edge]]) -> list[Counter[str]]:
-    """Words of the running headers and footers of each page.
+def running(pages: list[list[Edge]]) -> list[list[Edge]]:
+    """The running headers and footers of each page.
 
     The layout engine drops any text that comes back at the edge of a nearby page, even a
     warning box. Here a line must be at the edge, at the same height, on half of the pages around.
@@ -45,12 +48,14 @@ def running(pages: list[list[Edge]]) -> list[Counter[str]]:
     result = []
     for number, page in enumerate(pages):
         near = [keys[i] for i in range(max(0, number - _NEAR), min(len(pages), number + _NEAR + 1)) if i != number]
-        found: Counter[str] = Counter()
-        for y, text, line_words in page:
-            if sum((y, text) in other for other in near) >= max(2, len(near) / 2):
-                found += line_words
-        result.append(found)
+        result.append([edge for edge in page if sum(edge[:2] in other for other in near) >= max(2, len(near) / 2)])
     return result
+
+
+def without_margins(lines: list[Line], margin: list[Edge]) -> list[Line]:
+    """Drop the running headers and footers by their position: other lines can have the same words."""
+    gone = {edge[:2] for edge in margin}
+    return [line for line in lines if _place(line) not in gone]
 
 
 def _strip(blocks: list[str], margin: Counter[str]) -> list[str]:

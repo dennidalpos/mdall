@@ -20,6 +20,11 @@ def vendor_dir() -> Path:
     return Path(__file__).resolve().parents[3] / "vendor"
 
 
+def data_dir() -> Path:
+    """Where mdall keeps its settings and what it remembers of the files it wrote."""
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "mdall"
+
+
 def java() -> str:
     bundled = vendor_dir() / "jre" / "bin" / "java.exe"
     found = str(bundled) if bundled.exists() else shutil.which("java")

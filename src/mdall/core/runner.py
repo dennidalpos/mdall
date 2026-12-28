@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 
-from . import formats, writer
+from . import formats, records, writer
 from .archives import MAX_DEPTH, expand
 from .models import ConversionError, Job, Options, Outcome, Status, Warn
 from .resources import NO_WINDOW, long_path, plain_path
@@ -28,15 +29,12 @@ Event = Callable[[str, Job, Outcome | None], None]
 
 
 def _ignored(name: str) -> bool:
-    return name.lower() in _IGNORED_FILES or name.startswith("~$")
+    return name.lower() in _IGNORED_FILES or name.startswith("~$") or writer.STAGE.fullmatch(name) is not None
 
 
 def _is_output(path: Path) -> bool:
-    """Something mdall wrote: its Markdown files, and the pictures next to them."""
-    if path.suffix.lower() == ".assets":
-        # When the Markdown file was deleted, the marker inside still tells that the folder is ours.
-        return writer.is_ours(long_path(path.with_suffix(".md"))) or writer.is_own_folder(path)
-    return path.suffix.lower() == ".md" and writer.is_ours(long_path(path))
+    """Something mdall wrote: its Markdown files, and the pictures that earlier versions put next to them."""
+    return writer.is_pictures_folder(path) or (path.suffix.lower() == ".md" and writer.is_ours(long_path(path)))
 
 
 def _leftovers(here: Path, dirs: list[str], top: Path, prefix: str) -> list[tuple[Path, str]]:
@@ -46,12 +44,21 @@ def _leftovers(here: Path, dirs: list[str], top: Path, prefix: str) -> list[tupl
     return [(folder, prefix + folder.relative_to(top).as_posix()) for folder in left]
 
 
+def _folders_in(folder: Path) -> list[str]:
+    try:
+        return [p.name for p in folder.iterdir() if p.is_dir()]
+    except OSError:
+        return []
+
+
 def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
     """Turn files and folders into jobs. Without `out` each Markdown file goes next to its source."""
     out = out.resolve() if out else None
     inputs = [Path(p).resolve() for p in inputs]
     found: list[tuple[Path, str]] = []
     folders = [p for p in inputs if p.is_dir()]
+    for near in dict.fromkeys(p.parent for p in inputs if p.is_file()):
+        found.extend(_leftovers(near, _folders_in(near), near, ""))
     for item in inputs:
         if item.is_file():
             if not _is_output(item):
@@ -274,22 +281,8 @@ class Runner:
                     t.join(10)
         if errors:
             raise errors[0]
-        ordered = [outcomes[rel] for rel in sorted(outcomes)]
-        if ordered and out:
-            index, problem = out / writer.INDEX, None
-            try:
-                if writer.write_index(out, ordered) is None:
-                    message = f"{writer.INDEX} is not from mdall, so it was kept and the documents are not listed"
-                    problem = Outcome(writer.INDEX, Status.CONFLICT, str(index), error=message, error_code="index_not_ours")
-            except OSError as e:  # the documents are done: say what is missing, do not fail
-                message = f"The index cannot be written: {e.strerror or e}"
-                problem = Outcome(writer.INDEX, Status.FAILED, error=message, error_code="index_not_written")
-            if problem:
-                # A document can be called _index.md too: the window needs another name to keep both rows.
-                rel = index.as_posix() if writer.INDEX in outcomes else writer.INDEX
-                emit("finished", Job(index, rel, writer.INDEX, folder=out), problem)
-                ordered.append(problem)
-        return ordered
+        records.forget_missing(job.folder for job in jobs if job.folder)
+        return [outcomes[rel] for rel in sorted(outcomes)]
 
     def _one(self, job: Job, tmp: Path, todo: _Board, emit: Event, worker: _Worker | None) -> tuple[Outcome, _Worker | None]:
         beside = job.folder == job.source.parent
@@ -301,9 +294,14 @@ class Runner:
             return Outcome(job.label, Status.CONFLICT, error=message, error_code="leftover_folder"), worker
         try:
             key, ext = formats.detect(job.source, job.source.name)
+            check = self._watch(job.label, ext)
             if key == "archive" and job.depth < MAX_DEPTH:
                 folder = Path(tempfile.mkdtemp(dir=tmp))
-                children, warnings = expand(job, folder, self._watch(job.label, ext))
+                try:
+                    children, warnings = expand(job, folder, check)
+                except BaseException:  # nobody will read what is there, and it can be large
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise
                 job = replace(job, warnings=(*job.warnings, *warnings))
                 children = writer.assign([_inside(c, job) for c in children])
                 for child in children:
@@ -311,7 +309,7 @@ class Runner:
                 todo.put(children)
             elif key == "archive":
                 job = replace(job, warnings=(Warn("archive_limit", f"Nested deeper than {MAX_DEPTH} archives, not opened"),))
-            source_hash = writer.sha256(job.source)
+            source_hash = writer.sha256(job.source, check)
             mark = writer.fingerprint(job, self.options, source_hash, key == "media")
             state, header = writer.check_existing(job, mark, self.options.force)
         except _Stop as e:
@@ -327,9 +325,10 @@ class Runner:
         target = plain_path(job.target)
         if state is Status.SKIPPED:
             warnings = [str(w) for w in header.get("warnings") or []]
+            target = target if job.target.exists() else None
             return Outcome(job.label, state, target, str(header.get("title", "")), ext, warnings=warnings), worker
         if state is Status.CONFLICT:
-            message = "The Markdown file or its pictures folder was edited or does not come from this document, so it was kept"
+            message = "The Markdown file or its old pictures folder was edited, or is not of this document, so it was kept"
             return Outcome(job.label, state, target, format=ext, error=message, error_code="conflict"), worker
 
         if worker and worker.jobs >= _JOBS_PER_WORKER:

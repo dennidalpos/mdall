@@ -12,11 +12,15 @@ _BOMS = (
 )
 
 
+def bom_of(data: bytes) -> str | None:
+    """The encoding declared by the first bytes."""
+    return next((name for bom, name in _BOMS if data.startswith(bom)), None)
+
+
 def decode(data: bytes) -> tuple[str, str | None]:
     """Decode text. The second value is the encoding if it had to be guessed."""
-    for bom, name in _BOMS:
-        if data.startswith(bom):
-            return data.decode(name, errors="replace"), None
+    if declared := bom_of(data):
+        return data.decode(declared, errors="replace"), None
     try:
         return data.decode("utf-8"), None
     except UnicodeDecodeError:
@@ -38,7 +42,7 @@ def decode(data: bytes) -> tuple[str, str | None]:
 
 
 def looks_like_text(head: bytes) -> bool:
-    if any(head.startswith(bom) for bom, _ in _BOMS):
+    if bom_of(head):
         return True
     if b"\x00" in head:
         return False

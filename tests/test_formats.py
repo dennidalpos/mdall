@@ -3,8 +3,6 @@
 import pytest
 import samples
 
-from mdall.core.writer import read_header
-
 PDF = "sotto cartella è/relazione 日本.pdf"
 
 STATUS = {
@@ -54,21 +52,20 @@ def test_docx(mixed):
     assert "| Ricavi" in text
     assert "Da verificare" in text
     assert "Intestazione aziendale" in text
-    assert "](relazione.assets/image-1.png)" in text
-    assert (mixed.source / "relazione.assets" / "image-1.png").stat().st_size > 0
+    assert mixed.codes("relazione.docx") == {"images_not_read"}
 
 
 def test_xlsx_names_sheets_and_flags_formulas(mixed):
     text = mixed.text("dati.xlsx")
-    assert "<!-- sheet: 1 -->\n\n## Vendite" in text
-    assert "<!-- sheet: 2 -->\n\n## Costi" in text
+    assert text.startswith("## Vendite\n\n|")
+    assert "\n\n## Costi\n\n|" in text
     assert text.index("Gennaio") < text.index("Affitto")
     assert mixed.codes("dati.xlsx") == {"formula_without_value"}
 
 
 def test_pptx_has_slides_and_notes(mixed):
     text = mixed.text("slide.pptx")
-    assert text.index("<!-- slide: 1 -->") < text.index("Nota 1") < text.index("<!-- slide: 2 -->") < text.index("Nota 2")
+    assert text.index("Corpo 1") < text.index("Nota 1") < text.index("Corpo 2") < text.index("Nota 2")
     assert "Corpo 2" in text
 
 
@@ -93,10 +90,10 @@ def test_simple_formats(mixed, name, expected):
     assert expected in mixed.text(name)
 
 
-def test_email_lists_attachments(mixed):
+def test_email_attachments_are_only_in_the_warning(mixed):
     text = mixed.text("posta.eml")
     assert "In allegato l'offerta." in text
-    assert "offerta.pdf" in text
+    assert "offerta.pdf" not in text and "offerta.pdf" in mixed.outcomes["posta.eml"].warnings[0]
     assert mixed.codes("posta.eml") == {"attachments_not_converted"}
 
 
@@ -108,22 +105,18 @@ def test_html_keeps_text_before_the_title(mixed):
 
 def test_pdf(mixed):
     text = mixed.text(PDF)
-    first, second = text.split("<!-- page: 2 -->")
+    first, second = text.split("Dettaglio prima", 1)
     assert "# Bilancio" in first
     assert "Perché la società è cresciuta." in first
     assert "|Ricavi netti|10|20|30|" in first
     assert "| Costi fissi | 5 | 7 | 12 |" in second
     assert second.index("Dettaglio prima") < second.index("| Margine |") < second.index("Conclusione dopo")
     assert mixed.codes(PDF) == {"table_rebuilt"}
-    assert read_header(mixed.path(PDF))[0]["pages"] == 2
 
 
 def test_scanned_pdf(mixed):
     text = mixed.text("scansione.pdf")
-    first, second = text.split("<!-- page: 2 -->")
-    assert "La società è già attiva perché più veloce." in first
-    assert "Seconda pagina digitale" in second
-    assert "<!-- page: 3 -->" in second
+    assert text.index("La società è già attiva perché più veloce.") < text.index("Seconda pagina digitale")
     assert mixed.codes("scansione.pdf") == {"ocr_used"}
 
 
@@ -132,14 +125,11 @@ def test_images(mixed, name):
     text = mixed.text(name)
     assert "La società è già attiva perché più veloce." in text
     assert "ocr_used" in mixed.codes(name)
-    assert f"]({name})" in text
-    assert not mixed.path(name).with_suffix(".assets").exists()
+    assert name not in text
 
 
 def test_media(mixed):
-    text = mixed.text("riunione.m4a")
-    assert "# Riunione" in text
-    assert "[00:00:01] Buongiorno a tutti" in text
+    assert mixed.text("riunione.m4a") == "[00:00:01] Buongiorno a tutti\n"
     assert mixed.codes("muta.mp4") == {"speech_not_transcribed"}
 
 

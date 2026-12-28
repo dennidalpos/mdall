@@ -15,16 +15,16 @@ from pathlib import Path
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 
-from ..core.models import ASSET_SCHEME, ConversionError, Job, Options, Result
+from ..core.models import ConversionError, Job, Options, Result
 from ..core.resources import NO_WINDOW, java
 from ..core.textio import squeeze
 from . import ocr
-from .pdf_clean import Headings, edges, running, strip_margin_lines, strip_margins, unbox_images, words
+from .pdf_clean import Headings, edges, running, strip_margin_lines, strip_margins, unbox_images, without_margins, words
 from .pdf_tables import as_form, lines_of, loose_form, rebuild
 
 _PAGE = "<!-- mdall-page-7f3a: %page-number% -->"
 _PAGE_RE = re.compile(r"<!-- mdall-page-7f3a: (\d+) -->")
-_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(<?input_images/([^)>]+)>?\)")
+_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(<?input_images/[^)>]+>?\)")
 # A word split between two lines. PDFium marks most of the hyphens with a control character.
 _HYPHEN = re.compile(r"[\xad\x02\ufffe](?:\r?\n)?|(?<=[^\W\d_])-\r?\n(?=[^\W\d_])")
 # The layout engine writes Markdown for browsers. An agent reads the source, so keep plain characters.
@@ -58,7 +58,7 @@ def _layout(folder: Path, timeout: float) -> dict[int, str]:
     markdown = output.read_text("utf-8").translate(_LIGATURES)
     for entity, char in _ENTITIES:
         markdown = markdown.replace(entity, char)
-    pieces = _PAGE_RE.split(unbox_images(markdown))
+    pieces = _PAGE_RE.split(re.sub(r"\n{3,}", "\n\n", _IMAGE_RE.sub("", unbox_images(markdown))))
     return {int(number): text.strip() for number, text in zip(pieces[1::2], pieces[2::2], strict=True)}
 
 
@@ -125,7 +125,6 @@ def convert(job: Job, options: Options, ext: str) -> Result:
 
 def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: Options) -> None:
     result.title = (document.get_metadata_dict().get("Title") or "").strip()
-    result.metadata = {"pages": len(document)}
     try:
         layout = _layout(folder, options.timeout)
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
@@ -147,10 +146,11 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         borders.append(edges(positions[-1], page.get_height()))
         textpage.close()
         page.close()
-    margins = running(borders)
+    repeated = running(borders)
     headings = Headings(document)
     for number, page in enumerate(document, 1):
-        margin = margins[number - 1]
+        margin = sum((edge[2] for edge in repeated[number - 1]), Counter[str]())
+        own_lines = without_margins(positions[number - 1], repeated[number - 1])
         textpage = page.get_textpage()
         text = textpage.get_text_bounded().translate(_LIGATURES)
         body = layout.get(number, "")
@@ -160,9 +160,8 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         scanned = letters < 20 or broken or (share > 0.5 and letters < 200)
         if letters >= 20 and not broken and share > 0.8 and _hidden_text(page):
             traced.append(number)
-            pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
-            plain = strip_margin_lines(as_form(positions[number - 1]) or _HYPHEN.sub("", text), margin)
-            body = f"{pictures}\n\n<!-- text recognized by the scanner -->\n\n{plain}".strip()
+            is_form = bool(as_form(positions[number - 1]))
+            body = as_form(own_lines) if is_form else strip_margin_lines(_HYPHEN.sub("", text), margin)
         elif letters and not broken:
             body = headings.fix(number, strip_margins(body, margin))
             body, done, doubts = rebuild(body, positions[number - 1])
@@ -174,11 +173,9 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
             want = words(_HYPHEN.sub("", text)) - margin
             covered = _coverage(want, body)
             if form:
-                pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
-                body = f"{pictures}\n\n{strip_margin_lines(form, margin)}".strip()
+                body = as_form(own_lines)
             elif failed or covered < 0.5:
-                pictures = "\n\n".join(m[0] for m in _IMAGE_RE.finditer(body))
-                body = f"{pictures}\n\n{strip_margin_lines(_HYPHEN.sub('', text), margin)}".strip()
+                body = strip_margin_lines(_HYPHEN.sub("", text), margin)
                 if not failed:
                     low.append(number)
             elif covered < 0.8 and letters > 100:
@@ -192,15 +189,15 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
                 if not blank and (share > 0.05 or broken):
                     unread.append(number)
             elif not blank:
-                read, confidence, doubt = ocr.recognize(image, options, round(scale * 72))
-                # The words out of order do not count: only the main text tells if the page was already read.
-                main = read.partition(ocr.MISSED)[0]
-                if read and (broken or _coverage(words(main), text) < 0.8):
+                read, missed, confidence, doubt = ocr.recognize(image, options, round(scale * 72))
+                # Each of the two is new only if the text layer does not have its words.
+                new = [t for t in (read, missed) if t and (broken or _coverage(words(t), text) < 0.8)]
+                if new:
                     ocr.note(result, f"page {number}", confidence, doubt)
-                    body = f"{'' if broken else body}\n\n<!-- ocr: confidence {confidence}% -->\n\n{read}".strip()
+                    body = "\n\n".join(filter(None, ("" if broken else body, *new)))
                 elif not read and letters < 20:
                     empty.append(number)
-        parts.append(f"<!-- page: {number} -->\n\n{body}".strip())
+        parts.append(body)
         textpage.close()
         page.close()
     if unread:
@@ -215,14 +212,4 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         result.warn("table_rebuilt", f"{_pages(rebuilt)}: table rebuilt from word positions")
     if unsure:
         result.warn("table_uncertain", f"{_pages(unsure)}: a table may have lost its rows or columns")
-
-    images = folder / "out" / "input_images"
-
-    def link(match: re.Match[str]) -> str:
-        path = images / match[2]
-        if path.parent == images and path.is_file():
-            result.assets[path.name] = path.read_bytes()
-            return f"![{match[1] or 'image'}]({ASSET_SCHEME}{path.name})"
-        return "<!-- image not available -->"
-
-    result.markdown = _IMAGE_RE.sub(link, "\n\n".join(parts))
+    result.markdown = "\n\n".join(filter(None, parts))

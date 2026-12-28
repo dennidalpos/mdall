@@ -2,33 +2,71 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-import os
 import queue
 import threading
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..core.models import Job, Options, Outcome, Status
+from ..core.resources import data_dir, long_path
 from ..core.runner import Runner
-from ..core.textio import decode
+from ..core.textio import bom_of, decode
+from ..core.writer import replace_file
 from .i18n import TEXTS
 
 DONE = {s.value for s in Status}
 
 
 def settings_file() -> Path:
-    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "mdall" / "settings.json"
+    return data_dir() / "settings.json"
 
 
-def beginning(path: str | Path, size: int) -> str:
-    """The first characters of a text file."""
+def _digest(path: Path) -> str:
     try:
-        with open(path, encoding="utf-8") as f:
-            return f.read(size)
-    except UnicodeDecodeError:  # not from mdall: an _index.md of another program is in the list too
-        text, _ = decode(Path(path).read_bytes())
-        return text.replace("\r\n", "\n")[:size]
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return ""
+
+
+@dataclass
+class TextFile:
+    """A text file open in the window. It is written back as it was: encoding and line ends."""
+
+    path: Path
+    text: str
+    encoding: str
+    newline: str
+    digest: str  # of the file on the disk, to notice when another program changes it
+
+    @classmethod
+    def open(cls, path: str | Path) -> TextFile:
+        path = long_path(Path(path))
+        data = path.read_bytes()
+        text, guessed = decode(data)
+        encoding = guessed or bom_of(data) or "utf-8"
+        newline = "\r\n" if "\r\n" in text else "\n"
+        return cls(path, text.replace("\r\n", "\n"), encoding, newline, hashlib.sha256(data).hexdigest())
+
+    @property
+    def lossy(self) -> bool:
+        """Some bytes could not be read as text: saving would destroy them."""
+        return " " in self.encoding
+
+    def changed_outside(self) -> bool:
+        return _digest(self.path) != self.digest
+
+    def save(self, text: str) -> None:
+        whole = text.replace("\n", self.newline)
+        try:
+            data = whole.encode(self.encoding)
+        except UnicodeEncodeError:  # a character that the old encoding does not have
+            self.encoding = "utf-8"
+            data = whole.encode()
+        replace_file(self.path, data)
+        self.text, self.digest = text, hashlib.sha256(data).hexdigest()
 
 
 class Session:
