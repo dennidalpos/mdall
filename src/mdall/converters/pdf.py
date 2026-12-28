@@ -98,6 +98,15 @@ def _image_share(page: pdfium.PdfPage) -> float:
     return best
 
 
+def _glued(text: str) -> bool:
+    """A scanner's hidden text layer with missing spaces produces many abnormally long letter runs."""
+    tokens = re.findall(r"[^\W\d_]+", text)
+    if len(tokens) < 40:
+        return False
+    long_tokens = [w for w in tokens if len(w) >= 15]
+    return len(long_tokens) >= 5 and sum(len(w) for w in long_tokens) / sum(len(w) for w in tokens) >= 0.05
+
+
 def _broken(text: str) -> bool:
     """The font has no usable character map, so the text layer is gibberish."""
     bad = sum(c == "\ufffd" or "\ue000" <= c <= "\uf8ff" for c in text)
@@ -162,9 +171,36 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         broken = letters > 0 and _broken(text)
         scanned = letters < 20 or broken or (share > 0.5 and letters < 200)
         if letters >= 20 and not broken and share > 0.8 and _hidden_text(page):
-            traced.append(number)
-            is_form = bool(as_form(positions[number - 1]))
-            body = as_form(own_lines) if is_form else strip_margin_lines(_HYPHEN.sub("", text), margin)
+            raw_clean = _HYPHEN.sub("", text)
+            replaced = False
+            if options.ocr != "off" and _glued(raw_clean):
+                largest = max(page.get_size())
+                if largest > 0:
+                    scale = min(300 / 72, ocr.LARGEST / largest)
+                    image = page.render(scale=scale).to_pil()
+                    if image.convert("L").getextrema()[0] <= 200:
+                        dpi = round(scale * 72)
+                        candidates = [
+                            ocr.recognize(image, options, dpi),
+                            ocr.recognize(ocr._flatten(image.convert("L")), options, dpi),
+                        ]
+                        read, missed, confidence, doubt = max(
+                            candidates,
+                            key=lambda c: len(re.findall(r"[^\W\d_]+", f"{c[0]} {c[1]}")) if c[2] >= ocr.LOW else 0,
+                        )
+                        joined = "\n\n".join(filter(None, (read, missed)))
+                        old_words = re.findall(r"[^\W\d_]+", raw_clean)
+                        new_words = re.findall(r"[^\W\d_]+", joined)
+                        old_glued = sum(len(w) >= 15 for w in old_words)
+                        new_glued = sum(len(w) >= 15 for w in new_words)
+                        if confidence >= ocr.LOW and len(new_words) > len(old_words) * 1.1 and new_glued < old_glued:
+                            ocr.note(result, f"page {number}", confidence, doubt)
+                            body = joined
+                            replaced = True
+            if not replaced:
+                traced.append(number)
+                is_form = bool(as_form(positions[number - 1]))
+                body = as_form(own_lines) if is_form else strip_margin_lines(raw_clean, margin)
         elif letters and not broken:
             body = headings.fix(number, strip_margins(body, margin))
             body, done, doubts = rebuild(body, positions[number - 1])

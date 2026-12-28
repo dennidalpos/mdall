@@ -432,3 +432,105 @@ def test_zero_size_page_and_negative_bounds(tmp_path, monkeypatch):
     result = Result("", "opendataloader-pdf")
     pdf._fill(result, FakeDoc([FakePage((0, 0))]), tmp_path, Options())
     assert "no_text_found" in {w.code for w in result.warnings}
+
+
+def test_glued_scanner_text_detection():
+    from mdall.converters.pdf import _glued
+
+    normal = "La consegna della merce ordinata dal cliente avviene entro cinque giorni lavorativi " * 6
+    assert not _glued(normal)
+    assert not _glued("parolamoltolungaincollata " * 8)  # too few words
+    glued = (
+        "Consegna dellamerceordinata dal cliente avviene entrocinquegiorni lavorativi "
+        "presso ilmagazzinocentrale della azienda con modulofirmatodalresponsabile "
+        "per ogni singolo ordine dellasettimanascorrente in modo chiaro e completo. "
+    ) * 3
+    assert _glued(glued)
+
+
+def _make_scanner_pdf(path, visible_lines: list[str], hidden_lines: list[str]) -> None:
+    from PIL import ImageFont
+
+    img = Image.new("L", (1650, 2200), 255)
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype("arial.ttf", 34)
+    for i, line in enumerate(visible_lines):
+        draw.text((100, 120 + i * 64), line, font=font, fill=0)
+
+    c = canvas.Canvas(str(path), pagesize=A4)
+    c.drawImage(ImageReader(img), 0, 0, A4[0], A4[1])
+    text_obj = c.beginText(40, 780)
+    text_obj.setTextRenderMode(3)  # invisible scanner OCR layer
+    text_obj.setFont("Helvetica", 10)
+    for line in hidden_lines:
+        text_obj.textLine(line)
+    c.drawText(text_obj)
+    c.showPage()
+    c.save()
+
+
+def test_glued_scanner_layer_falls_back_to_ocr(tmp_path):
+    from mdall.converters import pdf
+    from mdall.core.models import Job, Options
+
+    visible = [
+        "La procedura descrive come preparare il documento",
+        "prima della consegna finale al responsabile di sede.",
+        "Ogni modulo deve riportare data, firma e riferimento",
+        "chiaro al progetto corrente senza campi vuoti.",
+        "Il controllo finale verifica la qualita del testo",
+        "stampato e la corretta separazione tra le parole.",
+        "In caso di errore occorre ripetere la scansione",
+        "con illuminazione uniforme sul foglio completo.",
+        "Conservare sempre una copia di sicurezza nella cartella",
+        "indicata dal manuale operativo del gruppo di lavoro.",
+    ]
+    hidden_glued = [
+        "Laproceduradescrive come preparare ildocumento",
+        "primadellaconsegna finale alresponsabiledisede.",
+        "Ognimodulodeve riportare data, firma eriferimento",
+        "chiaro alprogettocorrente senza campi vuoti.",
+        "Ilcontrollofinale verifica laqualitadeltesto",
+        "stampato e lacorrettaseparazione tra le parole.",
+        "Incaso dierrore occorre ripetere lascansione",
+        "conilluminazioneuniforme sul foglio completo.",
+        "Conservare sempre una copia di sicurezza nella cartella",
+        "indicata dal manuale operativo del gruppo di lavoro.",
+    ]
+    pdf_path = tmp_path / "glued.pdf"
+    _make_scanner_pdf(pdf_path, visible, hidden_glued)
+
+    job = Job(pdf_path, "glued.pdf", "glued.pdf")
+    res_auto = pdf.convert(job, Options(ocr="auto"), "pdf")
+    codes_auto = {w.code for w in res_auto.warnings}
+    assert "ocr_used" in codes_auto
+    assert "scanner_text" not in codes_auto
+    assert "consegna finale" in res_auto.markdown
+    assert "corretta separazione" in res_auto.markdown
+    assert "Laproc" not in res_auto.markdown
+
+    res_off = pdf.convert(job, Options(ocr="off"), "pdf")
+    codes_off = {w.code for w in res_off.warnings}
+    assert "scanner_text" in codes_off
+    assert "ocr_used" not in codes_off
+    assert "Laproceduradescrive" in res_off.markdown
+
+
+def test_spaced_scanner_layer_keeps_scanner_text(tmp_path):
+    from mdall.converters import pdf
+    from mdall.core.models import Job, Options
+
+    lines = [
+        "La procedura descrive come preparare il documento",
+        "prima della consegna finale al responsabile di sede.",
+        "Ogni modulo deve riportare data, firma e riferimento",
+        "chiaro al progetto corrente senza campi vuoti.",
+        "Il controllo finale verifica la qualita del testo",
+        "stampato e la corretta separazione tra le parole.",
+    ]
+    pdf_path = tmp_path / "spaced.pdf"
+    _make_scanner_pdf(pdf_path, lines, lines)
+    res = pdf.convert(Job(pdf_path, "spaced.pdf", "spaced.pdf"), Options(ocr="auto"), "pdf")
+    codes = {w.code for w in res.warnings}
+    assert "scanner_text" in codes
+    assert "ocr_used" not in codes
