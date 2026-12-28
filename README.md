@@ -5,8 +5,6 @@ Lavora tutto sul tuo PC: nessun file viene inviato in rete e nessun modello gene
 
 *[English summary below](#english)*
 
-> **Questa pagina descrive la versione 0.2.0, non ancora pubblicata.** Per la versione che scarichi oggi vale il [README della 0.1.4](https://github.com/dennidalpos/mdall/blob/v0.1.4/README.md).
-
 ## Installazione
 
 1. Scarica `mdall-…-setup.exe` dalla pagina [Releases](https://github.com/dennidalpos/mdall/releases).
@@ -158,8 +156,6 @@ Il codice è [MIT](LICENSE). L'installer include componenti di terze parti, tra 
 Parti principali: [OpenDataLoader PDF](https://github.com/opendataloader-project/opendataloader-pdf), [Docling](https://github.com/docling-project/docling), [Tesseract](https://github.com/tesseract-ocr/tesseract), [PyAV](https://github.com/PyAV-Org/PyAV), [NiceGUI](https://nicegui.io/).
 
 ## English
-
-**This page describes version 0.2.0, not released yet.** For the current download, see the [README of 0.1.4](https://github.com/dennidalpos/mdall/blob/v0.1.4/README.md#english).
 
 mdall converts documents and media to Markdown on Windows, to be used as context by AI agents. Everything runs on your PC, with no generative models. Tesseract, used to read scans, is the only neural network.
 
