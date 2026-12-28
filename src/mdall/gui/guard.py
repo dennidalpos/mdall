@@ -5,6 +5,11 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 
 _LOCAL = {"127.0.0.1", "localhost"}
+_SECURITY_HEADERS = (
+    (b"x-frame-options", b"DENY"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"content-security-policy", b"frame-ancestors 'none'"),
+)
 
 
 class LocalOnly:
@@ -28,7 +33,10 @@ class LocalOnly:
 
             async def framed(message) -> None:
                 if message["type"] == "http.response.start":
-                    message["headers"] = [*message.get("headers", []), (b"x-frame-options", b"DENY")]
+                    existing_headers = list(message.get("headers") or [])
+                    existing_names = {name.lower() for name, _ in existing_headers}
+                    extra = [(name, value) for name, value in _SECURITY_HEADERS if name not in existing_names]
+                    message["headers"] = [*existing_headers, *extra]
                 await send(message)
 
             await self.app(scope, receive, framed)

@@ -234,6 +234,8 @@ def test_guard(headers, allowed):
 
     async def inner(scope, receive, send):
         reached.append(scope)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
 
     async def send(message):
         sent.append(message)
@@ -241,7 +243,44 @@ def test_guard(headers, allowed):
     scope = {"type": "http", "headers": [(k.encode(), v.encode()) for k, v in headers.items()]}
     asyncio.run(LocalOnly(inner)(scope, None, send))
     assert bool(reached) is allowed
-    assert allowed or sent[0]["status"] == 403
+    if allowed:
+        response_headers = sent[0]["headers"]
+        assert (b"x-frame-options", b"DENY") in response_headers
+        assert (b"x-content-type-options", b"nosniff") in response_headers
+        assert (b"content-security-policy", b"frame-ancestors 'none'") in response_headers
+    else:
+        assert sent[0]["status"] == 403
+
+
+def test_guard_does_not_duplicate_security_headers():
+    sent = []
+
+    async def inner(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    (b"X-Frame-Options", b"SAMEORIGIN"),
+                    (b"Content-Security-Policy", b"default-src 'self'"),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "headers": [(b"host", b"127.0.0.1:8000")]}
+    asyncio.run(LocalOnly(inner)(scope, None, send))
+    response_headers = sent[0]["headers"]
+    names = [k.lower() for k, _ in response_headers]
+    assert names.count(b"x-frame-options") == 1
+    assert names.count(b"x-content-type-options") == 1
+    assert names.count(b"content-security-policy") == 1
+    assert (b"X-Frame-Options", b"SAMEORIGIN") in response_headers
+    assert (b"x-content-type-options", b"nosniff") in response_headers
+    assert (b"Content-Security-Policy", b"default-src 'self'") in response_headers
 
 
 def test_session_supports_long_paths(session, tmp_path):
