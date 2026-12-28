@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from ..core.models import ConversionError, Options, Result
 from ..core.resources import tessdata
@@ -39,8 +39,37 @@ def _engine(languages: str):
     return tesserocr.PyTessBaseAPI(path=folder, lang=languages, psm=tesserocr.PSM.AUTO)
 
 
-def _read(image: Image.Image, languages: str, dpi: int) -> tuple[str, int]:
+def _configure(engine, sauvola: bool) -> None:
+    engine.SetVariable("thresholding_method", "1" if sauvola else "0")
+    if sauvola:
+        engine.SetVariable("thresholding_tile_size", "1")
+
+
+def _flatten(image: Image.Image) -> Image.Image:
+    """Divide out uneven lighting or colored security patterns so text stands out on white."""
+    step = 4 if min(image.size) >= 120 else 1
+    radius = max(4, min(image.size) // (30 * step))
+    small = image.reduce(step) if step > 1 else image
+    background = small.filter(ImageFilter.BoxBlur(radius))
+    if step > 1:
+        background = background.resize(image.size, Image.Resampling.BILINEAR)
+    pixels = bytes(min(255, (g * 255) // b) if b > 0 else g for g, b in zip(image.tobytes(), background.tobytes(), strict=True))
+    return ImageOps.autocontrast(Image.frombytes("L", image.size, pixels), cutoff=1)
+
+
+def _words(text: str) -> int:
+    return len(re.findall(r"[^\W_]{2,}", text))
+
+
+def _score(text: str, confidence: int) -> float:
+    """Balance confidence with how many real words were read, so a few noisy words do not win."""
+    count = _words(text)
+    return confidence * (count**0.25) if confidence >= USELESS and count else 0.0
+
+
+def _read(image: Image.Image, languages: str, dpi: int, sauvola: bool = False) -> tuple[str, int]:
     engine = _engine(languages)
+    _configure(engine, sauvola)
     engine.SetImage(image)
     engine.SetSourceResolution(dpi)
     text = engine.GetUTF8Text().strip()
@@ -117,34 +146,38 @@ def _skipped(image: Image.Image, languages: str, dpi: int) -> str:
         engine.SetVariable("thresholding_method", "0")
 
 
-def _clear(image: Image.Image, languages: str, dpi: int) -> tuple[str, bool]:
+def _clear(image: Image.Image, languages: str, dpi: int, sauvola: bool = False) -> tuple[str, bool]:
     """The text of a poor image without the guesses, and whether something was left out."""
     import tesserocr
 
     word, line = tesserocr.RIL.WORD, tesserocr.RIL.TEXTLINE
     engine = _engine(languages)
-    engine.SetImage(image)
-    engine.SetSourceResolution(dpi)
-    engine.Recognize()
-    lines: list[list[tuple[str, float]]] = []
-    for item, text in _found(languages, word):
-        text = text.strip()
-        if item.IsAtBeginningOf(line) or not lines:
-            lines.append([])
-        if text:
-            lines[-1].append((text, item.Confidence(word)))
-    kept = []
-    gaps = False
-    for words in filter(None, lines):
-        size = sum(len(text) for text, _ in words)
-        if sum(len(text) * confidence for text, confidence in words) / size >= CLEAR:
-            kept.append(" ".join(text for text, _ in words))
-            continue
-        gaps = True
-        sure = [text if c >= CLEAR and len(re.findall(r"\w", text)) >= 4 else GAP for text, c in words]
-        if any(text != GAP for text in sure):
-            kept.append(_join(sure))
-    return "\n".join(kept), gaps
+    _configure(engine, sauvola)
+    try:
+        engine.SetImage(image)
+        engine.SetSourceResolution(dpi)
+        engine.Recognize()
+        lines: list[list[tuple[str, float]]] = []
+        for item, text in _found(languages, word):
+            text = text.strip()
+            if item.IsAtBeginningOf(line) or not lines:
+                lines.append([])
+            if text:
+                lines[-1].append((text, item.Confidence(word)))
+        kept = []
+        gaps = False
+        for words in filter(None, lines):
+            size = sum(len(text) for text, _ in words)
+            if sum(len(text) * confidence for text, confidence in words) / size >= CLEAR:
+                kept.append(" ".join(text for text, _ in words))
+                continue
+            gaps = True
+            sure = [text if c >= CLEAR and len(re.findall(r"\w", text)) >= 4 else GAP for text, c in words]
+            if any(text != GAP for text in sure):
+                kept.append(_join(sure))
+        return "\n".join(kept), gaps
+    finally:
+        _configure(engine, False)
 
 
 def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, str, int, str]:
@@ -165,32 +198,118 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     if max(image.size) > LARGEST:
         image.thumbnail((LARGEST, LARGEST))
     dpi = dpi if 70 <= dpi <= 1200 else 200
-    text, confidence = _read(image, options.languages, dpi)
-    if confidence >= LOW:
-        # The text stays whole: with a good mean, even the doubtful lines are often right.
-        if _patchy(options.languages):
-            return text, "", confidence, "parts of the image were read badly"
-        if skipped := _skipped(image, options.languages, dpi):
-            return text, skipped, confidence, "some text was skipped at first, its words were added at the end, out of order"
-        return text, "", confidence, ""
-    upright = image
-    for angle in (90, 270, 180):
-        turned = image.rotate(angle, expand=True)
-        found = _read(turned, options.languages, dpi)[1]
-        # Upside-down noise can score a little better, so ask for a clear gain.
-        if found > confidence + 15:
-            confidence, upright = found, turned
-    best = upright
-    for scale in (2, 3):
-        if max(upright.size) * scale <= ENLARGED:
-            larger = upright.resize((upright.width * scale, upright.height * scale), Image.Resampling.LANCZOS)
-            found = _read(larger, options.languages, dpi)[1]
-            if found > confidence:
-                confidence, best = found, larger
-    if confidence < USELESS:
-        return "", "", confidence, ""
-    text, gaps = _clear(best, options.languages, dpi)
-    return text, "", confidence, f"unreadable words were left out ({GAP})" if gaps else ""
+    engine = _engine(options.languages)
+    try:
+        text, confidence = _read(image, options.languages, dpi)
+        if confidence >= LOW:
+            # The text stays whole: with a good mean, even the doubtful lines are often right.
+            if _patchy(options.languages):
+                candidates: list[tuple[Image.Image, bool]] = [(image, True), (_flatten(image), False)]
+                if max(image.size) * 2 <= ENLARGED:
+                    up2 = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS)
+                    candidates += [(up2, True), (_flatten(up2), False)]
+                best_cand: tuple[str, int, bool, float] | None = None
+                for cand_img, cand_sauv in candidates:
+                    cand_text, cand_conf = _read(cand_img, options.languages, dpi, cand_sauv)
+                    cand_patchy = _patchy(options.languages) if cand_conf >= LOW else True
+                    cand_score = _score(cand_text, cand_conf)
+                    if best_cand is None or cand_score > best_cand[3]:
+                        best_cand = (cand_text, cand_conf, cand_patchy, cand_score)
+                if best_cand and best_cand[1] >= confidence + 8 and _words(best_cand[0]) >= _words(text) * 0.85:
+                    return (
+                        best_cand[0],
+                        "",
+                        best_cand[1],
+                        "parts of the image were read badly" if best_cand[2] else "",
+                    )
+                return text, "", confidence, "parts of the image were read badly"
+            if skipped := _skipped(image, options.languages, dpi):
+                return text, skipped, confidence, "some text was skipped at first, its words were added at the end, out of order"
+            return text, "", confidence, ""
+
+        best_img, best_sauv, best_text, best_conf, best_patchy = image, False, text, confidence, True
+        best_score = _score(text, confidence)
+
+        def try_cand(cand_img: Image.Image, cand_sauv: bool) -> None:
+            nonlocal best_img, best_sauv, best_text, best_conf, best_patchy, best_score
+            cand_text, cand_conf = _read(cand_img, options.languages, dpi, cand_sauv)
+            cand_patchy = _patchy(options.languages) if cand_conf >= LOW else True
+            cand_score = _score(cand_text, cand_conf)
+            if cand_score > best_score:
+                best_img, best_sauv, best_text, best_conf, best_patchy, best_score = (
+                    cand_img,
+                    cand_sauv,
+                    cand_text,
+                    cand_conf,
+                    cand_patchy,
+                    cand_score,
+                )
+
+        flat = _flatten(image)
+        try_cand(image, True)
+        try_cand(flat, False)
+        try_cand(flat, True)
+
+        upright = image
+        if best_conf < LOW:
+            rot_conf = confidence
+            rot_score = _score(text, confidence)
+            for angle in (90, 270, 180):
+                turned = image.rotate(angle, expand=True)
+                found_text, found_conf = _read(turned, options.languages, dpi)
+                found_patchy = _patchy(options.languages) if found_conf >= LOW else True
+                found_score = _score(found_text, found_conf)
+                # Upside-down noise can score a little better, so ask for a clear gain.
+                if found_conf > rot_conf + 15 and found_score > rot_score:
+                    upright, rot_conf, rot_score = turned, found_conf, found_score
+                if found_score > best_score:
+                    best_img, best_sauv, best_text, best_conf, best_patchy, best_score = (
+                        turned,
+                        False,
+                        found_text,
+                        found_conf,
+                        found_patchy,
+                        found_score,
+                    )
+                if best_conf < USELESS:
+                    flat_turned = _flatten(turned)
+                    ft_text, ft_conf = _read(flat_turned, options.languages, dpi)
+                    ft_patchy = _patchy(options.languages) if ft_conf >= LOW else True
+                    ft_score = _score(ft_text, ft_conf)
+                    if ft_conf > best_conf + 15 and ft_score > best_score:
+                        upright = turned
+                        best_img, best_sauv, best_text, best_conf, best_patchy, best_score = (
+                            flat_turned,
+                            False,
+                            ft_text,
+                            ft_conf,
+                            ft_patchy,
+                            ft_score,
+                        )
+            if upright is not image:
+                flat_up = _flatten(upright)
+                try_cand(upright, True)
+                try_cand(flat_up, False)
+                try_cand(flat_up, True)
+
+        for scale in (2, 3):
+            if max(upright.size) * scale <= ENLARGED:
+                larger = upright.resize((upright.width * scale, upright.height * scale), Image.Resampling.LANCZOS)
+                try_cand(larger, False)
+                if scale == 2 and best_conf < 80:
+                    try_cand(larger, True)
+                    flat_larger = _flatten(larger)
+                    try_cand(flat_larger, False)
+                    try_cand(flat_larger, True)
+
+        if best_conf < USELESS or best_score == 0:
+            return "", "", best_conf, ""
+        if best_conf >= LOW:
+            return best_text, "", best_conf, "parts of the image were read badly" if best_patchy else ""
+        clean_text, gaps = _clear(best_img, options.languages, dpi, sauvola=best_sauv)
+        return clean_text, "", best_conf, f"unreadable words were left out ({GAP})" if gaps else ""
+    finally:
+        _configure(engine, False)
 
 
 def note(result: Result, where: str, confidence: int, doubt: str) -> None:

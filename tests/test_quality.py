@@ -245,3 +245,44 @@ def test_the_ocr_engine_does_not_write_in_the_terminal(capfd):
         draw.text(at, number, font=font, fill=chance.choice((0, 90)))
     ocr.recognize(image, Options())
     assert capfd.readouterr().err == ""
+
+
+def test_patterned_colored_background_is_read():
+    image = Image.new("RGB", (900, 550), (185, 210, 200))
+    draw = ImageDraw.Draw(image)
+    for x in range(0, 900, 2):
+        shade = 155 + (x * 60) // 900
+        draw.line((x, 0, x, 550), fill=(shade - 15, shade + 10, shade), width=2)
+    for y in range(0, 550, 16):
+        pts = [(x, y + (10 if (x // 30) % 2 else -10)) for x in range(0, 920, 30)]
+        draw.line(pts, fill=(130, 155, 145), width=2)
+    font = ImageFont.truetype("arialbd.ttf", 34)
+    draw.text((70, 80), "Documento di prova", font=font, fill=(25, 25, 30))
+    draw.text((70, 170), "Comune di Esempio", font=font, fill=(25, 25, 30))
+    draw.text((70, 260), "Codice AB12345CD", font=font, fill=(25, 25, 30))
+    draw.text((70, 350), "Valido fino al 10.05.2032", font=font, fill=(25, 25, 30))
+    text, _, confidence, _ = ocr.recognize(image, ITALIAN)
+    assert confidence >= ocr.USELESS
+    assert "Documento" in text and "Esempio" in text and "AB12345CD" in text
+
+
+def test_low_res_dense_gray_text_recovers():
+    image = Image.new("L", (1400, 900), 215)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype("arial.ttf", 24)
+    rows = [
+        "Articolo alpha primo valore 12,45 secondo valore 18,90",
+        "Articolo beta primo valore 23,10 secondo valore 31,40",
+        "Articolo gamma primo valore 44,00 secondo valore 52,80",
+        "Articolo delta primo valore 61,25 secondo valore 70,15",
+        "Articolo omega primo valore 88,50 secondo valore 94,75",
+    ]
+    for i, line in enumerate(rows * 2):
+        draw.text((50, 40 + i * 48), line, font=font, fill=45)
+    small = image.resize((image.width // 2, image.height // 2), Image.Resampling.LANCZOS)
+    plain_text, plain_conf = ocr._read(small, "ita", 200)
+    text, _, confidence, _ = ocr.recognize(small, ITALIAN)
+    assert confidence >= ocr.LOW
+    assert confidence >= plain_conf
+    assert "alpha" in text and "gamma" in text and "omega" in text
+    assert len(text) >= len(plain_text) * 0.85
