@@ -13,7 +13,7 @@ from pathlib import Path
 from ..core.models import Job, Options, Outcome, Status
 from ..core.resources import data_dir, long_path
 from ..core.runner import Runner
-from ..core.textio import bom_of, decode
+from ..core.textio import bom_of, decode, encode
 from ..core.writer import replace_file
 from .i18n import TEXTS
 
@@ -59,9 +59,11 @@ class TextFile:
         return _digest(self.path) != self.digest
 
     def save(self, text: str) -> None:
+        if self.lossy:
+            raise ValueError("Cannot save a lossy file")
         whole = text.replace("\n", self.newline)
         try:
-            data = whole.encode(self.encoding)
+            data = encode(whole, self.encoding)
         except UnicodeEncodeError:  # a character that the old encoding does not have
             self.encoding = "utf-8"
             data = whole.encode()

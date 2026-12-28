@@ -5,10 +5,10 @@ import re
 
 _BOMS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
-    (codecs.BOM_UTF32_LE, "utf-32"),
-    (codecs.BOM_UTF32_BE, "utf-32"),
-    (codecs.BOM_UTF16_LE, "utf-16"),
-    (codecs.BOM_UTF16_BE, "utf-16"),
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
 )
 
 
@@ -19,8 +19,14 @@ def bom_of(data: bytes) -> str | None:
 
 def decode(data: bytes) -> tuple[str, str | None]:
     """Decode text. The second value is the encoding if it had to be guessed."""
-    if declared := bom_of(data):
-        return data.decode(declared, errors="replace"), None
+    for bom, name in _BOMS:
+        if data.startswith(bom):
+            body = data[len(bom) :]
+            codec = "utf-8" if name == "utf-8-sig" else name
+            try:
+                return body.decode(codec), None
+            except UnicodeDecodeError:
+                return body.decode(codec, errors="replace"), f"{name} with replacements"
     try:
         return data.decode("utf-8"), None
     except UnicodeDecodeError:
@@ -39,6 +45,16 @@ def decode(data: bytes) -> tuple[str, str | None]:
     if best is not None:
         return str(best), best.encoding
     return data.decode("utf-8", errors="replace"), "utf-8 with replacements"
+
+
+def encode(text: str, encoding: str) -> bytes:
+    """Encode text, restoring the BOM for encodings that declare one."""
+    if encoding == "utf-8-sig":
+        return text.encode("utf-8-sig")
+    for bom, name in _BOMS:
+        if name == encoding:
+            return bom + text.encode(name)
+    return text.encode(encoding)
 
 
 def looks_like_text(head: bytes) -> bool:

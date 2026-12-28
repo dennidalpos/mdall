@@ -1,11 +1,13 @@
 """The window's logic, texts and server guard. The widgets are tried by hand."""
 
 import asyncio
+import codecs
 import time
 
 import pytest
 
 from mdall.core.models import LOSS
+from mdall.core.textio import decode
 from mdall.gui import session as module
 from mdall.gui.guard import LocalOnly
 from mdall.gui.i18n import TEXTS
@@ -83,6 +85,42 @@ def test_character_that_the_encoding_does_not_have(tmp_path):
     path.write_bytes("Perché no".encode("cp1252"))
     TextFile.open(path).save("Perché 日本 😀")
     assert path.read_text("utf-8") == "Perché 日本 😀"
+
+
+@pytest.mark.parametrize(
+    ("bom", "encoding"),
+    [
+        (codecs.BOM_UTF16_BE, "utf-16-be"),
+        (codecs.BOM_UTF32_BE, "utf-32-be"),
+        (codecs.BOM_UTF32_LE, "utf-32-le"),
+    ],
+)
+def test_bom_endianness_is_preserved(tmp_path, bom, encoding):
+    path = tmp_path / "note.md"
+    path.write_bytes(bom + "Attività\r\nPerché no".encode(encoding))
+    file = TextFile.open(path)
+    assert file.encoding == encoding and not file.lossy
+    file.save(file.text + "\nè così")
+    assert path.read_bytes() == bom + "Attività\r\nPerché no\r\nè così".encode(encoding)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_notice"),
+    [
+        (codecs.BOM_UTF8 + b"ciao\xff", "utf-8-sig with replacements"),
+        (codecs.BOM_UTF16_BE + b"\xd8\x00", "utf-16-be with replacements"),
+    ],
+)
+def test_corrupt_bom_file_is_lossy_and_read_only(tmp_path, raw, expected_notice):
+    text, guessed = decode(raw)
+    assert "\ufffd" in text and guessed == expected_notice
+    path = tmp_path / "corrupt.md"
+    path.write_bytes(raw)
+    file = TextFile.open(path)
+    assert file.lossy and "\ufffd" in file.text
+    with pytest.raises(ValueError):
+        file.save("altro")
+    assert path.read_bytes() == raw
 
 
 def test_file_changed_by_another_program_is_noticed(tmp_path):
