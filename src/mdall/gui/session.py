@@ -106,18 +106,18 @@ class Session:
 
     def add(self, paths: list[str]) -> None:
         for path in (Path(p) for p in paths if p):
-            if path.exists() and path not in self.sources:
+            if long_path(path).exists() and path not in self.sources:
                 self.sources.append(path)
 
     def start(self) -> None:
         if self.running or not self.sources:
             return
-        if gone := next((p for p in self.sources if not p.exists()), None):
+        if gone := next((p for p in self.sources if not long_path(p).exists()), None):
             self.error = ("missing", {"path": str(gone)})
             return
         try:
             if self.output:
-                self.output.mkdir(parents=True, exist_ok=True)
+                long_path(self.output).mkdir(parents=True, exist_ok=True)
         except OSError as e:
             self.error = ("bad_output", {"error": e.strerror or str(e)})
             return

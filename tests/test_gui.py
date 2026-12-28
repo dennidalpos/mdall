@@ -197,3 +197,71 @@ def test_guard(headers, allowed):
     asyncio.run(LocalOnly(inner)(scope, None, send))
     assert bool(reached) is allowed
     assert allowed or sent[0]["status"] == 403
+
+
+def test_session_supports_long_paths(session, tmp_path):
+    from mdall.core.resources import long_path
+
+    deep = tmp_path
+    while len(str(deep)) < 260:
+        deep = deep / ("segmento_" * 5)
+    source = deep / "nota.txt"
+    long_path(deep).mkdir(parents=True, exist_ok=True)
+    long_path(source).write_text("contenuto lungo", "utf-8")
+    out = deep / "uscita"
+    assert len(str(source)) > 260
+
+    session.add([str(source)])
+    assert session.sources == [source]
+    session.output = out
+    session.start()
+    finish(session)
+    assert session.count == {"ok": 1}
+    assert long_path(out / "nota.md").read_text("utf-8") == "contenuto lungo\n"
+
+
+def test_open_row_ignores_missing_id(monkeypatch):
+    from mdall.gui import app
+
+    opened = []
+    monkeypatch.setattr(app, "preview", opened.append)
+    app.session.rows.clear()
+    app.open_row("stale-row-id")
+    assert opened == []
+
+
+def test_open_path_handles_long_and_missing_paths(tmp_path, monkeypatch):
+    from mdall.core.resources import long_path
+    from mdall.gui import app
+
+    deep = tmp_path
+    while len(str(deep)) < 260:
+        deep = deep / ("cartella_" * 5)
+    target = deep / "documento.md"
+    long_path(deep).mkdir(parents=True, exist_ok=True)
+    long_path(target).write_text("ok", "utf-8")
+
+    calls, notices = [], []
+    monkeypatch.setattr(app.ui, "notify", lambda message, **kwargs: notices.append((message, kwargs.get("type"))))
+
+    def startfile_ok(path):
+        calls.append(path)
+
+    monkeypatch.setattr(app.os, "startfile", startfile_ok, raising=False)
+    app.open_path(str(target))
+    assert calls == [str(target)] and notices == []
+
+    calls.clear()
+
+    def startfile_fallback(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("path too long")
+
+    monkeypatch.setattr(app.os, "startfile", startfile_fallback, raising=False)
+    app.open_path(str(target))
+    assert calls == [str(target), str(long_path(target))] and notices == []
+
+    calls.clear()
+    app.open_path(str(deep / "manca.md"))
+    assert calls == [] and len(notices) == 1 and notices[0][1] == "warning"

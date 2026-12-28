@@ -14,6 +14,7 @@ os.environ.setdefault("NICEGUI_STORAGE_PATH", str(Path(tempfile.gettempdir()) / 
 from nicegui import app, core, ui
 from nicegui.native import native
 
+from ..core.resources import long_path
 from .guard import LocalOnly
 from .i18n import TEXTS, system_language
 from .session import Session, TextFile
@@ -62,10 +63,21 @@ async def pick(folder: bool, multiple: bool = False) -> list[str]:
 
 
 def open_path(path: str) -> None:
-    if path and Path(path).exists():
-        os.startfile(path)
+    if path and long_path(Path(path)).exists():
+        try:
+            os.startfile(path)
+        except OSError:
+            try:
+                os.startfile(str(long_path(Path(path))))
+            except OSError:
+                ui.notify(t("missing", path=path), type="warning")
     else:
         ui.notify(t("missing", path=path), type="warning")
+
+
+def open_row(row_id: str) -> None:
+    if row := session.rows.get(row_id):
+        preview(row)
 
 
 async def ask(question: str, *answers: str) -> str | None:
@@ -167,7 +179,7 @@ def source_list() -> None:
     with ui.column().classes("w-full gap-0").style("max-height: 26vh; overflow-y: auto; flex-wrap: nowrap; flex-shrink: 0"):
         for path in session.sources:
             with ui.row().classes("w-full items-center no-wrap gap-2"):
-                ui.icon("folder" if path.is_dir() else "description").classes("quiet")
+                ui.icon("folder" if long_path(path).is_dir() else "description").classes("quiet")
                 ui.label(path.name or str(path)).classes("path grow").tooltip(str(path))
                 remove = ui.button(
                     icon="close", color="neutral", on_click=lambda p=path: change(lambda: session.sources.remove(p))
@@ -335,7 +347,7 @@ def window() -> None:
                 "body-cell-state",
                 '<q-td :props="props"><q-badge :color="props.row.color" outline>{{ props.value }}</q-badge></q-td>',
             )
-            table.on("rowClick", lambda e: preview(session.rows[e.args[1]["id"]]), [[], ["id"], None])
+            table.on("rowClick", lambda e: open_row(e.args[1]["id"]), [[], ["id"], None])
     tick(force=True)
     ui.timer(0.4, tick)
 
