@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -547,6 +548,8 @@ def test_short_name_stays_when_another_folder_took_the_long_one(pair, tmp_path):
     assert send(out, other) == [("report.2024.md", "ok")]
     document(a.parent, "report.csv", "x")  # two new documents would both get the long name
     a.write_text("primo nuovo", "utf-8")
+    newer = max(time.time(), (out / "report.md").stat().st_mtime) + 2.0
+    os.utime(a, (newer, newer))
     assert send(out, a) == [("report.md", "ok")]
     assert bodies(out) == {"report.md": "primo nuovo", "report.2024.md": "altro"}
 
@@ -576,7 +579,9 @@ def test_similar_names_that_are_both_there_are_converted(place):
     folder, out, there = place
     document(folder, "makefile.txt", "vecchio")
     run_in(folder, out)
-    document(folder, "makefile", "nuovo")
+    makefile = document(folder, "makefile", "nuovo")
+    newer = max(time.time(), (there / "makefile.md").stat().st_mtime) + 2.0
+    os.utime(makefile, (newer, newer))
     # One at a time too: the text of the other can be made again.
     assert run_in(folder / "makefile", out) == {"makefile": "ok"}
     assert run_in(folder, out) == {"makefile": "skipped", "makefile.txt": "ok"}
