@@ -816,6 +816,101 @@ def test_folder_written_with_other_capitals_is_the_same(pair):
     assert [j.target.name for j in jobs] == ["report.md", f"{tagged(b)}.md"]
 
 
+GONE = [("makefile.txt", "makefile"), ("R.csv", "r"), ("notes.txt", "notes"), ("bilancio.2024.txt", "bilancio.2024")]
+
+
+@pytest.fixture(params=[False, True], ids=["beside", "apart"])
+def place(request, tmp_path):
+    """The folder of the documents, the chosen folder if there is one, and where the Markdown files go."""
+    source, out = (tmp_path / "in").resolve(), (tmp_path / "out").resolve()
+    source.mkdir()
+    return source, out if request.param else None, out if request.param else source
+
+
+def run_in(source: Path, out: Path | None, force: bool = False) -> dict[str, str]:
+    """One run without the worker processes. Returns the status of each document."""
+    done = {}
+    for job in sorted(plan([source], out), key=lambda job: bool(job.after)):
+        digest = writer.sha256(job.source)
+        mark = writer.fingerprint(job, Options(), digest, False)
+        state = writer.check_existing(job, mark, force)[0]
+        if state is None:
+            state = writer.write(job, Result(job.source.read_text("utf-8"), "test"), "txt", digest, mark, force)[1]
+        done[job.source.name] = str(state)
+    return done
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize(("gone", "new"), GONE)
+def test_document_that_is_gone_is_not_replaced_by_a_similar_name(place, gone, new, force):
+    folder, out, there = place
+    old = document(folder, gone, "vecchio")
+    if new == "bilancio.2024":  # with a namesake it needs its long name, which is the short one of the other
+        document(folder, "bilancio.csv", "x")
+    run_in(folder, out)
+    kept = there / f"{new}.md"
+    before = kept.read_bytes()
+    old.unlink()
+    document(folder, new, "nuovo")
+    assert run_in(folder, out, force)[new] == "conflict"
+    # Also when it appears during the conversion.
+    (job,) = (job for job in plan([folder], out) if job.source.name == new)
+    with pytest.raises(ConversionError, match="another document"):
+        writer.write(job, Result("nuovo", "test"), "txt", "0", "0", force)
+    assert kept.read_bytes() == before
+    # Once the user has moved it, the name is free.
+    kept.rename(kept.with_name("vecchio.md"))
+    assert run_in(folder, out)[new] == "ok"
+    assert bodies(there)[f"{new}.md"] == "nuovo" and bodies(there)["vecchio.md"] == "vecchio"
+
+
+def test_document_with_a_new_name_keeps_its_file(place):
+    folder, out, there = place
+    old = document(folder, "notes.txt", "testo")
+    run_in(folder, out)
+    old.rename(folder / "notes")
+    assert run_in(folder, out, force=True) == {"notes": "ok"}
+    assert bodies(there) == {"notes.md": "testo"}
+    assert writer.read_header(there / "notes.md")[0]["source"] == "notes"
+
+
+def test_similar_names_that_are_both_there_are_converted(place):
+    folder, out, there = place
+    document(folder, "makefile.txt", "vecchio")
+    run_in(folder, out)
+    document(folder, "makefile", "nuovo")
+    # One at a time too: the text of the other can be made again.
+    assert run_in(folder / "makefile", out) == {"makefile": "ok"}
+    assert run_in(folder, out) == {"makefile": "skipped", "makefile.txt": "ok"}
+    assert bodies(there) == {"makefile.md": "nuovo", "makefile.txt.md": "vecchio"}
+
+
+def test_similar_names_in_an_archive(place):
+    folder, out, there = place
+
+    def pack(**members: str) -> dict[str, str]:
+        with zipfile.ZipFile(folder / "x.zip", "w") as z:
+            for name, text in members.items():
+                z.writestr(name.replace("_", "."), text)
+        done = Runner(Options(), workers=2).run([folder], out)
+        return {o.source.removeprefix("x.zip!/"): str(o.status) for o in done}
+
+    pack(makefile_txt="vecchio")
+    # The one with the long name goes first and frees the short one.
+    assert pack(makefile="nuovo", makefile_txt="vecchio") == {"x.zip": "ok", "makefile": "ok", "makefile.txt": "ok"}
+    (there / "x.zip.contents" / "makefile.md").unlink()
+    (there / "x.zip.contents" / "makefile.txt.md").unlink()
+    pack(makefile_txt="vecchio")
+    assert pack(makefile="nuovo")["makefile"] == "conflict"
+    assert bodies(there)["x.zip.contents/makefile.md"] == "vecchio"
+
+
+def test_file_of_an_earlier_version_with_a_tag_is_of_the_same_document(tmp_path):
+    source = document(tmp_path, "makefile", "nuovo").resolve()
+    written_before(source, "makefile.md", "vecchio", tagged(source))
+    assert run_in(source, None) == {"makefile": "ok"}
+
+
 def archive(folder: Path, text: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     inner = io.BytesIO()

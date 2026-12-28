@@ -118,7 +118,7 @@ Alla prima conversione mdall rifà tutti i documenti e sistema i nomi vecchi:
 - **Le tabelle PDF complesse** possono perdere righe o colonne: l'avviso indica le pagine. Le più semplici senza bordi, e gli elenchi di importi con righe fuse, vengono ricostruiti dalle posizioni. I moduli Excel stampati in PDF, se la tabella non è chiara, vengono scritti riga per riga: ogni importo resta con la sua voce, ma può non essere chiaro a quale colonna appartiene. Se hai il file Excel, converti quello.
 - **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, i livelli dei titoli sono affidabili solo se il file ha i segnalibri, e una parola spezzata a fine riga può perdere il trattino.
 - **Gli allegati email** vengono elencati, non convertiti.
-- **Se cancelli un originale e tieni il suo `.md`**, può sostituirlo un file con lo stesso nome completo, oppure uno senza estensione nota: `makefile` prende il `makefile.md` nato da `makefile.txt`. Per conservarlo, rinominalo o spostalo. Se lo hai modificato, resta com'è.
+- **Se cancelli un originale e tieni il suo `.md`**, può sostituirlo solo un file con lo stesso nome completo. Per conservarlo, rinominalo o spostalo. Se lo hai modificato, resta com'è. Un file con un nome simile non lo sostituisce, nemmeno con `--force`: se `makefile` ha bisogno del `makefile.md` nato da `makefile.txt`, risulta `conflict` finché non sposti, rinomini o cancelli il vecchio `.md`. Se hai solo cambiato nome all'originale, senza modificarlo, il suo `.md` viene aggiornato.
 
 ## Sicurezza
 

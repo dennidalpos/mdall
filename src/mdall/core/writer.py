@@ -32,7 +32,7 @@ FOLDER_ID = "source_folder_id"  # in the header, only in a chosen folder: tells 
 PICTURES = "pictures"  # in the header, only if any: how many this file has in the pictures folder
 _HASH_LINE = re.compile(r"^output_sha256: .*$", re.M)
 _SIDECARS = (".srt", ".vtt")
-_TAG = re.compile(r"-[0-9a-f]{6}(?=\.[^.]*$)")  # see _with_tag
+_TAG = re.compile(r"-[0-9a-f]{6}(?=(\.[^.]*)?$)")  # see _with_tag
 _STAGE = re.compile(r"\.mdall-[0-9a-f]{8}", re.I)  # the name of the folder where `write` prepares its files
 
 
@@ -278,6 +278,18 @@ def _has_old_name(path: Path, header: dict | None, job: Job) -> bool:
     return old and source.lower() != job.name.lower()
 
 
+def _is_of_a_gone_document(header: dict | None, job: Job) -> bool:
+    """The file was made from a document with another name that is not there any more: its text may have no other copy.
+    makefile and makefile.txt both want makefile.md, and makefile has no other name."""
+    source = str((header or {}).get("source", "")).rsplit("/", 1)[-1]
+    written = {source, _TAG.sub("", source)}
+    if not source or {name.lower() for name in written} & {job.name.lower(), job.source.name.lower()}:
+        return False
+    if any(long_path(Path(job.home) / name).is_file() for name in written):
+        return False
+    return not _same_source(header, job)  # the same content: the user gave the document another name
+
+
 def _is_from_elsewhere(path: Path, job: Job) -> bool:
     return _from_elsewhere(path, read_header(path)[0], job)
 
@@ -393,8 +405,10 @@ def assign(jobs: list[Job]) -> list[Job]:
             job = _tagged(job)
             target = choose(job)
         result.append(replace(job, target=target))
-    # When report.txt.log still has report.txt.md, converting it frees that name.
-    freed = {path: job.rel for job in result if _always_long(job.source.name) for path in _old_files(job)}
+    # When report.txt.log still has report.txt.md, or makefile.txt has makefile.md, converting it frees that name.
+    targets = {job.target for job in result}
+    waited = [job for job in result if _always_long(job.source.name) or targets & ({*names(job)} - {job.target})]
+    freed = {path: job.rel for job in waited for path in _old_files(job)}
     return [replace(job, after=freed.get(job.target, "")) for job in result]
 
 
@@ -443,7 +457,12 @@ def check_existing(job: Job, mark: str, force: bool) -> tuple[Status | None, dic
         return (Status.CONFLICT if _in_the_way(assets_of(target), job.name) else None), {}
     header, untouched = read_header(target)
     # Not even with force: that is for our own files.
-    if header is None or _from_elsewhere(target, header, job) or _has_old_name(target, header, job):
+    if (
+        header is None
+        or _from_elsewhere(target, header, job)
+        or _has_old_name(target, header, job)
+        or _is_of_a_gone_document(header, job)
+    ):
         return Status.CONFLICT, {}
     if force:
         return None, {}
@@ -505,7 +524,7 @@ def _check_again(job: Job, force: bool) -> None:
         raise ConversionError("conflict", "The Markdown file is not from mdall, so it was kept")
     if _from_elsewhere(job.target, header, job):
         raise ConversionError("conflict", "The Markdown file is of a document from another folder, so it was kept")
-    if _has_old_name(job.target, header, job):
+    if _has_old_name(job.target, header, job) or _is_of_a_gone_document(header, job):
         raise ConversionError("conflict", "The Markdown file is of another document, so it was kept")
     if not (untouched or force):
         raise ConversionError("conflict", "The Markdown file was edited during the conversion, so it was kept")
