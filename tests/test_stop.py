@@ -136,3 +136,41 @@ def test_time_limit_during_the_extraction(tmp_path, monkeypatch):
     archive = done["a.zip"]
     assert (archive.status, archive.error_code, archive.error) == ("failed", "timeout", "Stopped after 900 seconds")
     assert done["z.txt"].status == "ok"
+
+
+def test_worker_timeout_uses_monotonic_clock(tmp_path, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: now[0]), raising=False)
+    calls = {"poll": 0, "kill": 0}
+
+    class FakeConn:
+        def send(self, _):
+            pass
+
+        def poll(self, _):
+            calls["poll"] += 1
+            now[0] += 1000
+            return False
+
+        def recv(self):
+            raise AssertionError("should not receive after timeout")
+
+    class FakeWorker:
+        def __init__(self):
+            self.conn = FakeConn()
+            self.jobs = 0
+            self.warm = False
+
+        def kill(self):
+            calls["kill"] += 1
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(runner, "_Worker", FakeWorker)
+    source = tmp_path / "doc.txt"
+    source.write_text("ciao", "utf-8")
+    done = Runner(Options(timeout=900), workers=1).run([source])
+    assert len(done) == 1
+    assert (done[0].status, done[0].error_code, done[0].error) == ("failed", "timeout", "Stopped after 900 seconds")
+    assert calls == {"poll": 1, "kill": 1}

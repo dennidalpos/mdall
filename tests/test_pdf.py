@@ -363,3 +363,72 @@ def test_uncertain_table_in_a_page_of_prose_does_not_become_rows_of_text(tmp_pat
     done = convert(tmp_path)
     assert "table_uncertain" in done.codes("p.pdf")
     assert "CORSIA ESEMPIO   11/03/2031" not in done.text("p.pdf")
+
+
+def test_zero_size_page_and_negative_bounds(tmp_path, monkeypatch):
+    from mdall.converters import pdf
+    from mdall.core.models import Options, Result
+
+    class FakeImage:
+        def __init__(self, bounds):
+            self._bounds = bounds
+
+        def get_bounds(self):
+            return self._bounds
+
+    class FakeTextPage:
+        def count_chars(self):
+            return 0
+
+        def get_text_range(self):
+            return ""
+
+        def get_text_bounded(self):
+            return ""
+
+        def close(self):
+            pass
+
+    class FakePage:
+        def __init__(self, size, images=()):
+            self._size = size
+            self._images = images
+
+        def get_size(self):
+            return self._size
+
+        def get_height(self):
+            return self._size[1]
+
+        def get_objects(self, filter=None, max_depth=3):
+            return self._images
+
+        def get_textpage(self):
+            return FakeTextPage()
+
+        def render(self, scale):
+            raise AssertionError("should not render a zero-size page")
+
+        def close(self):
+            pass
+
+    class FakeDoc:
+        def __init__(self, pages):
+            self._pages = pages
+
+        def get_metadata_dict(self):
+            return {}
+
+        def get_toc(self):
+            return []
+
+        def __iter__(self):
+            return iter(self._pages)
+
+    assert pdf._image_share(FakePage((0, 0), [FakeImage((0, 0, 10, 10))])) == 0.0
+    assert pdf._image_share(FakePage((100, 100), [FakeImage((-100, -100, -10, -10))])) == 0.0
+
+    monkeypatch.setattr(pdf, "_layout", lambda folder, timeout: {})
+    result = Result("", "opendataloader-pdf")
+    pdf._fill(result, FakeDoc([FakePage((0, 0))]), tmp_path, Options())
+    assert "no_text_found" in {w.code for w in result.warnings}

@@ -168,3 +168,12 @@ def test_markdown_is_next_to_the_original_with_its_name(mixed):
 
 def test_no_leftovers(mixed):
     assert not [p for p in mixed.source.rglob(".mdall-*")]
+
+
+def test_media_clock_clamps_negative():
+    from mdall.converters.media import clock
+
+    assert clock(-1.5) == "00:00:00"
+    assert clock(-0.1) == "00:00:00"
+    assert clock(0) == "00:00:00"
+    assert clock(3661.9) == "01:01:01"

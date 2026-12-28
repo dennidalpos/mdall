@@ -13,7 +13,7 @@ from .text import subtitles
 
 
 def clock(seconds: float) -> str:
-    s = int(seconds)
+    s = max(0, int(seconds))
     return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
 
 

@@ -337,7 +337,7 @@ class Runner:
         worker = worker or _Worker()
         worker.jobs += 1
         worker.conn.send((job, self.options, source_hash, mark))
-        waited = 0.0
+        end = time.monotonic() + self.options.timeout
         while True:
             try:
                 if worker.conn.poll(0.2):
@@ -347,10 +347,9 @@ class Runner:
                 return Outcome(
                     job.label, Status.FAILED, format=ext, error="The converter crashed on this file", error_code="crashed"
                 ), None
-            waited += 0.2
             if self._cancel.is_set():
                 worker.kill()
                 return Outcome(job.label, Status.CANCELLED, format=ext), None
-            if waited >= self.options.timeout:
+            if time.monotonic() >= end:
                 worker.kill()
                 return self._timed_out(job.label, ext), None

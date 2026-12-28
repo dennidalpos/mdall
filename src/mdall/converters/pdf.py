@@ -88,10 +88,13 @@ def _hidden_text(page: pdfium.PdfPage) -> bool:
 
 def _image_share(page: pdfium.PdfPage) -> float:
     width, height = page.get_size()
+    if width <= 0 or height <= 0:
+        return 0.0
     best = 0.0
     for item in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=3):
         left, bottom, right, top = item.get_bounds()
-        best = max(best, (min(right, width) - max(left, 0)) * (min(top, height) - max(bottom, 0)) / (width * height))
+        area = max(0.0, min(right, width) - max(left, 0)) * max(0.0, min(top, height) - max(bottom, 0))
+        best = max(best, area / (width * height))
     return best
 
 
@@ -182,21 +185,26 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
                 low.append(number)
         if scanned:
             # Match the resolution of ordinary scans. More pixels do not read better.
-            scale = min(300 / 72, ocr.LARGEST / max(page.get_size()))  # a poster would fill the memory
-            image = page.render(scale=scale).to_pil()
-            blank = image.convert("L").getextrema()[0] > 200
-            if options.ocr == "off":
-                if not blank and (share > 0.05 or broken):
-                    unread.append(number)
-            elif not blank:
-                read, missed, confidence, doubt = ocr.recognize(image, options, round(scale * 72))
-                # Each of the two is new only if the text layer does not have its words.
-                new = [t for t in (read, missed) if t and (broken or _coverage(words(t), text) < 0.8)]
-                if new:
-                    ocr.note(result, f"page {number}", confidence, doubt)
-                    body = "\n\n".join(filter(None, ("" if broken else body, *new)))
-                elif not read and letters < 20:
+            largest = max(page.get_size())
+            if largest <= 0:
+                if letters < 20:
                     empty.append(number)
+            else:
+                scale = min(300 / 72, ocr.LARGEST / largest)  # a poster would fill the memory
+                image = page.render(scale=scale).to_pil()
+                blank = image.convert("L").getextrema()[0] > 200
+                if options.ocr == "off":
+                    if not blank and (share > 0.05 or broken):
+                        unread.append(number)
+                elif not blank:
+                    read, missed, confidence, doubt = ocr.recognize(image, options, round(scale * 72))
+                    # Each of the two is new only if the text layer does not have its words.
+                    new = [t for t in (read, missed) if t and (broken or _coverage(words(t), text) < 0.8)]
+                    if new:
+                        ocr.note(result, f"page {number}", confidence, doubt)
+                        body = "\n\n".join(filter(None, ("" if broken else body, *new)))
+                    elif not read and letters < 20:
+                        empty.append(number)
         parts.append(body)
         textpage.close()
         page.close()
