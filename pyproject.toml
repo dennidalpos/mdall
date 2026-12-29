@@ -1,6 +1,6 @@
 [project]
 name = "mdall"
-version = "0.2.1"
+version = "0.2.2"
 description = "Convert documents and media to Markdown on Windows, locally and without AI models"
 authors = [
     { name = "dennidalpos", email = "94936077+dennidalpos@users.noreply.github.com" }
