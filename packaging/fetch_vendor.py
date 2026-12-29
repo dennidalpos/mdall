@@ -6,10 +6,14 @@ uv run python packaging/fetch_vendor.py
 from __future__ import annotations
 
 import hashlib
+import http.client
 import shutil
 import subprocess
+import time
+import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -50,22 +54,50 @@ MODULES = (
 )
 
 
+_TIMEOUT = 60
+_ATTEMPTS = 4
+_BACKOFF = 2.0
+_RETRYABLE_HTTP = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _RETRYABLE_HTTP
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError))
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def fetch(name: str) -> None:
+def fetch(
+    name: str,
+    *,
+    attempts: int = _ATTEMPTS,
+    backoff: float = _BACKOFF,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
     url, expected = FILES[name]
     target = VENDOR / name
     if target.exists() and digest(target) == expected:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".part")
-    with urllib.request.urlopen(url, timeout=60) as source, partial.open("wb") as f:
-        shutil.copyfileobj(source, f)
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=_TIMEOUT) as source, partial.open("wb") as f:
+                shutil.copyfileobj(source, f)
+            break
+        except Exception as exc:
+            partial.unlink(missing_ok=True)
+            if attempt == attempts or not _is_retryable(exc):
+                raise
+            delay = backoff * (2 ** (attempt - 1))
+            print(f"retrying {name} ({attempt}/{attempts}) in {delay:g}s: {exc}", flush=True)
+            sleep(delay)
     if (found := digest(partial)) != expected:
-        partial.unlink()
+        partial.unlink(missing_ok=True)
         raise SystemExit(f"{name}: unexpected hash {found}")
     partial.replace(target)
     print("downloaded", name)
