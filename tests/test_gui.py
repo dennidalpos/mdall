@@ -70,9 +70,9 @@ def test_force_lasts_one_run(session, tmp_path):
 def test_clear_and_distinct_status_colors(session, tmp_path):
     from mdall.gui import app
 
-    assert len(app.ORDER) == 9
+    assert len(app.ORDER) == 8
     assert set(app.COLORS) == set(app.ORDER)
-    assert len(set(app.COLORS.values())) == 9
+    assert len(set(app.COLORS.values())) == 8
 
     source = tmp_path / "a.txt"
     source.write_text("uno", "utf-8")
@@ -201,21 +201,18 @@ def test_missing_source_and_empty_folder(session, tmp_path):
 def test_settings_survive_without_output_path(session, tmp_path):
     import json
 
-    assert session.output is None and session.ocr_profile == "deep"
+    assert session.ocr_profile == "deep"
     session.language, session.ocr_profile = "en", "standard"
     session.save()
     saved = json.loads(module.settings_file().read_text("utf-8"))
     assert saved == {"language": "en", "ocr_profile": "standard"}
     again = Session()
-    assert (again.language, again.ocr_profile, again.output) == ("en", "standard", None)
+    assert (again.language, again.ocr_profile) == ("en", "standard")
 
-    # Legacy settings with output path and boolean ocr migrate cleanly.
-    module.settings_file().write_text(json.dumps({"output": str(tmp_path / "legacy"), "language": "it", "ocr": False}), "utf-8")
-    migrated = Session()
-    assert (migrated.language, migrated.ocr_profile, migrated.output) == ("it", "off", None)
-    module.settings_file().write_text(json.dumps({"output": str(tmp_path / "legacy"), "language": "it", "ocr": True}), "utf-8")
-    migrated_on = Session()
-    assert (migrated_on.language, migrated_on.ocr_profile, migrated_on.output) == ("it", "deep", None)
+    # Unknown or removed keys in settings.json are safely ignored.
+    module.settings_file().write_text(json.dumps({"output": str(tmp_path / "old"), "language": "it", "ocr": False}), "utf-8")
+    loaded = Session()
+    assert (loaded.language, loaded.ocr_profile) == ("it", "deep")
 
 
 @pytest.mark.parametrize(

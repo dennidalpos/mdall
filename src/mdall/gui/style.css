@@ -43,7 +43,6 @@ body { font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif; background
 .status-ok          { --st-fg: #157347; --st-bg: #e6f4ec; --st-border: #8ec9a8; }
 .status-partial     { --st-fg: #a85a00; --st-bg: #fff4e5; --st-border: #ebb36a; }
 .status-failed      { --st-fg: #b02a37; --st-bg: #fdecec; --st-border: #e69aa1; }
-.status-conflict    { --st-fg: #6f42c1; --st-bg: #f3eeff; --st-border: #bda3eb; }
 .status-skipped     { --st-fg: #2b6cb0; --st-bg: #eaf3fc; --st-border: #94bde6; }
 .status-running     { --st-fg: #0b7285; --st-bg: #e3f7fa; --st-border: #7fcad6; }
 .status-unsupported { --st-fg: #495057; --st-bg: #f0f2f4; --st-border: #bcc3ca; }
@@ -52,7 +51,6 @@ body { font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif; background
 .body--dark .status-ok          { --st-fg: #74d1a8; --st-bg: #183024; --st-border: #3a7558; }
 .body--dark .status-partial     { --st-fg: #f5b041; --st-bg: #362614; --st-border: #8c6222; }
 .body--dark .status-failed      { --st-fg: #ff8787; --st-bg: #3b1c1e; --st-border: #94444a; }
-.body--dark .status-conflict    { --st-fg: #c29ffa; --st-bg: #2a1f3d; --st-border: #6d4fa8; }
 .body--dark .status-skipped     { --st-fg: #7cc0f7; --st-bg: #192b3d; --st-border: #3e6f9e; }
 .body--dark .status-running     { --st-fg: #66d9e8; --st-bg: #132e33; --st-border: #2f7d8a; }
 .body--dark .status-unsupported { --st-fg: #adb5bd; --st-bg: #262b2e; --st-border: #5a636b; }

@@ -22,7 +22,7 @@ from .resources import NO_WINDOW, long_path, plain_path
 from .worker import main as worker_main
 
 _IGNORED_DIRS = {".git", ".svn", ".hg", "__pycache__", "node_modules", "$recycle.bin", "system volume information"}
-_IGNORED_FILES = {"thumbs.db", "desktop.ini", ".ds_store", writer.MARKER}
+_IGNORED_FILES = {"thumbs.db", "desktop.ini", ".ds_store"}
 _JOBS_PER_WORKER = 100  # restart workers now and then to give memory back
 
 Event = Callable[[str, Job, Outcome | None], None]
@@ -32,43 +32,18 @@ def _ignored(name: str) -> bool:
     return name.lower() in _IGNORED_FILES or name.startswith("~$") or writer.STAGE.fullmatch(name) is not None
 
 
-def _is_output(path: Path) -> bool:
-    """Something mdall wrote: its Markdown files, and the pictures that earlier versions put next to them."""
-    return writer.is_pictures_folder(path) or (path.suffix.lower() == ".md" and writer.is_ours(long_path(path)))
-
-
-def _leftovers(here: Path, dirs: list[str], top: Path, prefix: str) -> list[tuple[Path, str]]:
-    """Take out of `dirs`, so that nothing in them is read, the folders that an interrupted run left."""
-    left = [here / d for d in dirs if writer.is_leftover(here / d)]
-    dirs[:] = [d for d in dirs if here / d not in left]
-    return [(folder, prefix + folder.relative_to(top).as_posix()) for folder in left]
-
-
-def _folders_in(folder: Path) -> list[str]:
-    try:
-        return [p.name for p in folder.iterdir() if p.is_dir()]
-    except OSError:
-        return []
-
-
 def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
     """Turn files and folders into jobs. Without `out` each Markdown file goes next to its source."""
     out = out.resolve() if out else None
     inputs = [Path(p).resolve() for p in inputs]
     found: list[tuple[Path, str]] = []
     folders = [p for p in inputs if p.is_dir()]
-    for near in dict.fromkeys(p.parent for p in inputs if p.is_file()):
-        found.extend(_leftovers(near, _folders_in(near), near, ""))
     for item in inputs:
         if item.is_file():
-            if not _is_output(item):
-                found.append((item, item.name))
+            found.append((item, item.name))
             continue
         if not item.is_dir():
             raise FileNotFoundError(str(item))
-        if writer.is_leftover(item):
-            found.append((item, item.name))
-            continue
         prefix = f"{item.name or item.drive.rstrip(':')}/" if len(folders) > 1 or len(inputs) > 1 else ""
 
         def unreadable(error: OSError, item: Path = item, prefix: str = prefix) -> None:
@@ -78,33 +53,21 @@ def plan(inputs: Iterable[Path], out: Path | None) -> list[Job]:
 
         for base, dirs, files in os.walk(item, onerror=unreadable):
             here = Path(base)
-            found.extend(_leftovers(here, dirs, item, prefix))
-            dirs[:] = sorted(d for d in dirs if d.lower() not in _IGNORED_DIRS and here / d != out and not _is_output(here / d))
+            dirs[:] = sorted(d for d in dirs if d.lower() not in _IGNORED_DIRS and here / d != out)
             for name in sorted(files):
-                # Do not feed our own output back when it is mixed with the sources.
-                if _ignored(name) or _is_output(here / name):
+                if _ignored(name):
                     continue
                 # A Markdown file needs no Markdown file next to it.
                 if out or not name.lower().endswith((".md", ".markdown")):
                     found.append((here / name, prefix + (here / name).relative_to(item).as_posix()))
-    if out:  # it is not among the sources, but an earlier run may have left a folder in it
-        for base, dirs, _ in os.walk(out):
-            found.extend(_leftovers(Path(base), dirs, out, f"{out.name or out.drive.rstrip(':')}/"))
-            dirs[:] = [d for d in dirs if d.lower() not in _IGNORED_DIRS]
-    jobs, left, seen = [], [], set()
+    jobs, seen = [], set()
     for source, rel in found:
         if source in seen:
             continue
         seen.add(source)
         folder = (out / rel).parent if out else source.parent
-        job = Job(source, rel, rel, folder=folder, home=plain_path(source.parent), apart=out is not None)
-        if not writer.is_leftover(source):
-            jobs.append(job)
-            continue
-        if any(other.rel == rel for other in left):  # in a copy of a folder it has the same name: tell where
-            job = replace(job, rel=source.as_posix(), label=source.as_posix())
-        left.append(job)
-    return writer.assign(jobs) + left  # nothing is written for them, so they need no name
+        jobs.append(Job(source, rel, rel, folder=folder, home=plain_path(source.parent), apart=out is not None))
+    return writer.assign(jobs)
 
 
 def _inside(child: Job, archive: Job) -> Job:
@@ -122,7 +85,6 @@ def _inside(child: Job, archive: Job) -> Job:
         # It was extracted in a temporary folder, which changes every time: the archive does not.
         home=f"{archive.home}/{archive.source.name}/{parent.as_posix()}",
         apart=archive.apart,
-        plain=archive.plain and archive.plain + child.label.removeprefix(archive.label),
         source_mtime_ns=archive_mtime,
     )
 
@@ -159,7 +121,7 @@ class _Board:
             while self._open:
                 for i, job in enumerate(self._jobs):
                     loads = not warm and formats.EXTENSIONS.get(formats.extension_of(job.rel)) in ("document", "legacy")
-                    if (loads and self._loading) or (job.after and job.after in self._open):
+                    if loads and self._loading:
                         continue
                     del self._jobs[i]
                     self._loading = self._loading or loads
@@ -295,9 +257,6 @@ class Runner:
         job = replace(job, source=long_path(job.source))
         if beside:
             job = replace(job, folder=job.source.parent)
-        if writer.is_leftover(job.source):
-            message = "Left by an interrupted run: it can hold files of yours, so check it and then delete it"
-            return Outcome(job.label, Status.CONFLICT, error=message, error_code="leftover_folder"), worker
         try:
             key, ext = formats.detect(job.source, job.source.name)
             check = self._watch(job.label, ext)
@@ -315,9 +274,7 @@ class Runner:
                 todo.put(children)
             elif key == "archive":
                 job = replace(job, warnings=(Warn("archive_limit", f"Nested deeper than {MAX_DEPTH} archives, not opened"),))
-            source_hash = writer.sha256(job.source, check)
-            mark = writer.fingerprint(job, self.options, source_hash, key == "media")
-            state, header = writer.check_existing(job, mark, self.options.force, media=key == "media")
+            state = writer.check_existing(job, self.options.force, media=key == "media")
         except _Stop as e:
             return e.outcome, worker
         except ConversionError as e:
@@ -330,19 +287,15 @@ class Runner:
             return Outcome(job.label, Status.FAILED, error=message, error_code="conversion_error"), worker
         target = plain_path(job.target)
         if state is Status.SKIPPED:
-            warnings = [str(w) for w in header.get("warnings") or []]
             target = target if job.target.exists() else None
-            return Outcome(job.label, state, target, str(header.get("title", "")), ext, warnings=warnings), worker
-        if state is Status.CONFLICT:
-            message = "The Markdown file or its old pictures folder was edited, or is not of this document, so it was kept"
-            return Outcome(job.label, state, target, format=ext, error=message, error_code="conflict"), worker
+            return Outcome(job.label, state, target, format=ext), worker
 
         if worker and worker.jobs >= _JOBS_PER_WORKER:
             worker.stop()
             worker = None
         worker = worker or _Worker()
         worker.jobs += 1
-        worker.conn.send((job, self.options, source_hash, mark))
+        worker.conn.send((job, self.options))
         end = time.monotonic() + self.options.timeout
         while True:
             try:

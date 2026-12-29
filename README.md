@@ -12,8 +12,6 @@ Lavora tutto sul tuo PC: nessun file viene inviato in rete e nessun modello gene
 
 L'installer non è firmato, quindi Windows SmartScreen può mostrare un avviso. Per proseguire: **Ulteriori informazioni**, poi **Esegui comunque**.
 
-**Se hai la 0.1.0, installa una versione successiva**: la 0.1.0 può cancellare i file che aggiungi alle cartelle `.assets`.
-
 Serve Windows 10 (1809) o 11 a 64 bit. DOC, XLS, PPT e RTF richiedono anche [LibreOffice](https://www.libreoffice.org/).
 
 ## Uso
@@ -30,7 +28,7 @@ mdall convert C:\Documenti\progetto
 | --- | --- |
 | `-o C:\contesto` | Salva i `.md` in una cartella a parte |
 | `--ocr deep\|standard\|auto\|off` | Profilo OCR: `deep` (RapidOCR ONNX offline, predefinito in finestra), `standard`/`auto` (Tesseract `tessdata_best`, predefinito da terminale), `off` (disattivo) |
-| `--force` | Riconverte tutto e sovrascrive i `.md` semplici esistenti (anche se modificati); protegge solo i vecchi `.md` YAML altrui |
+| `--force` | Riconverte tutto e sovrascrive i `.md` esistenti (anche se modificati) |
 | `--json` | Stampa i risultati in JSON, per script e agenti |
 | `--timeout 300` | Secondi massimi per ogni file (predefinito: 900) |
 | `--workers 2` | File convertiti insieme |
@@ -62,27 +60,11 @@ Per rifare un documento usa `--force`, oppure cancella il `.md`.
 
 mdall lavora in modalità **spot senza storico**: non mantiene nessun database (`files.db`) né elenco di conversioni pregresse su disco. In `%LOCALAPPDATA%\mdall\settings.json` vengono salvati soltanto lingua dell'interfaccia e profilo OCR.
 
-- **Un `.md` semplice già esistente** viene saltato se la sua data di modifica è uguale o successiva a quella del file originale (e degli eventuali sottotitoli accanto). Per riconvertirlo usa `--force` oppure cancella il `.md`.
-- **I `.md` delle versioni fino alla 0.1.4** (con intestazione YAML e cartella `.assets`) continuano a essere riconosciuti: se non modificati vengono aggiornati a solo testo e la loro `.assets` viene rimossa; se modificati o appartenenti a un altro documento restano invariati e risultano `conflict`.
+- **Un `.md` già esistente** viene saltato se la sua data di modifica è uguale o successiva a quella del file originale (e degli eventuali sottotitoli accanto). Per riconvertirlo usa `--force` oppure cancella il `.md`.
 
 Se da terminale scegli una cartella a parte con `-o`, mdall vi ricrea le sottocartelle. Possono starci documenti con lo stesso nome presi da cartelle diverse: il primo `report.pdf` diventa `report.md`, il secondo prende un codice nel nome, per esempio `report-1a2b3c.md`.
 
 Un file danneggiato o una cartella che non si può leggere compare tra i risultati come `failed`, e gli altri vengono convertiti lo stesso.
-
-### Se aggiorni da una versione fino alla 0.1.4
-
-Alla prima conversione mdall rifà tutti i documenti e pulisce i file vecchi:
-
-- **I `.md` che non hai modificato** diventano di solo testo e la loro cartella `.assets` viene cancellata. Se non hanno testo, vengono tolti.
-- **Se hai modificato il `.md`**, oppure hai aggiunto o cambiato file nella cartella `.assets`, restano com'erano e il risultato è `conflict`. Con `--force` il `.md` viene riscritto, la cartella con i tuoi file resta.
-- **Una cartella `.assets` resta** anche se un altro `.md` accanto ne usa le immagini, o se l'ha creata la 0.1.0, che non teneva l'elenco dei file.
-- **`_index.md`** non viene più creato. Quello che c'è resta com'è: se non ti serve, cancellalo.
-- **Una cartella `.mdall-` seguita da 8 caratteri** è rimasta da una conversione interrotta: compare tra i risultati come `conflict`, da controllare e poi eliminare perché può contenere file tuoi.
-
-Sistema anche i nomi usati fino alla 0.1.3:
-
-- **`report.txt.md` creato da `report.txt.log`** viene sostituito da `report.txt.log.md` quando riconverti `report.txt.log`. In una cartella a parte succede solo se nel frattempo `report.txt.log` non è cambiato. Finché il vecchio file resta, `report.txt` risulta `conflict` se ha bisogno di quel nome: converti `report.txt.log`, oppure cancella tu il vecchio file.
-- **I doppioni di file con lo stesso nome** convertiti insieme da cartelle diverse, per esempio `report.txt.md` oltre a `report.md`, vengono tolti. Restano se li hai modificati, se hai modificato `report.md` (che risulta `conflict`) o se hai spostato o rinominato la cartella: in questi casi scegli tu quale tenere.
 
 ### Stati
 
@@ -93,7 +75,6 @@ Sistema anche i nomi usati fino alla 0.1.3:
 | `failed` | Non convertito: file danneggiato, protetto, cartella non leggibile o altro errore |
 | `unsupported` | Formato non supportato |
 | `skipped` | Già aggiornato |
-| `conflict` | Lasciato com'era: `.md` modificato, non di mdall o di un altro documento, vecchia cartella `.assets` modificata, cartella `.mdall-` rimasta |
 
 ## Formati
 
@@ -120,7 +101,7 @@ Sistema anche i nomi usati fino alla 0.1.3:
 - **Le tabelle PDF complesse** possono perdere righe o colonne: l'avviso indica le pagine. Le tabelle più semplici senza bordi e gli elenchi di importi con righe fuse vengono ricostruiti dalle posizioni; inoltre mdall fonde le intestazioni multi-riga/centrate ravvicinate prive di cifre, rimuove `<br>` iniziali/finali, comprime `<br><br>` interni, elimina righe dati vuote, scarta le colonne vuote o prive di valori dati quando l'intestazione è popolata (in Excel le colonne intestate vuote restano invariate per preservare lo schema), accorpa le colonne sparse con intestazione vuota non ambigue nella colonna intestata adiacente, evita falsi avvisi di incertezza su intestazioni, riquadri bordati, `<br>` ai bordi e singoli a capo, compatta le griglie PDF ultra-sparse degeneri (≥ 10 colonne con ≥ 75% celle vuote) in righe leggibili separate da ` | ` e rimuove le righe di indice composte solo da puntini e numeri di pagina. I moduli Excel stampati in PDF, se la tabella non è chiara, vengono scritti riga per riga: ogni importo resta con la sua voce, ma può non essere chiaro a quale colonna appartiene. Se hai il file Excel, converti quello.
 - **Nei PDF** intestazioni e piè di pagina ripetuti sono esclusi, i livelli dei titoli sono affidabili solo se il file ha i segnalibri, e una parola spezzata a fine riga può perdere il trattino.
 - **Gli allegati email** non vengono convertiti: l'avviso ne elenca i nomi.
-- **Se cancelli un originale e tieni il suo `.md`:** per i `.md` semplici della modalità spot senza storico mdall confronta solo la data di modifica (`mtime`), quindi per conservarli al sicuro da riconversioni o `--force` rinominali o spostali. Per i vecchi `.md` con intestazione YAML (fino alla 0.1.4), invece, vale ancora la protezione legacy: un file modificato o appartenente a un altro documento non viene sostituito nemmeno con `--force` (`conflict`), mentre se hai solo rinominato l'originale senza modificarlo il `.md` viene aggiornato.
+- **Se cancelli un originale e tieni il suo `.md`:** in modalità spot senza storico mdall confronta solo la data di modifica (`mtime`), quindi per conservarli al sicuro da riconversioni o `--force` rinominali o spostali.
 
 ## Sicurezza
 
@@ -160,8 +141,8 @@ mdall converts documents and media to Markdown on Windows, to be used as context
 
 Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. The GUI always saves each `.md` file next to its original with the same name (the CLI keeps `-o <folder>` to collect them elsewhere). The extension stays in the name when two files would share it, and always for names like `report.txt.log`. The window is available in Italian and English, features a 3-way OCR selector (**Off** / **Standard** / **Deep**, defaulting to **Deep**), distinct colors for all status badges and filters, **Refresh folder**, **Clear results**, **Clear list**, and an inline text editor (**Save** / `Ctrl+S`).
 
-mdall runs in stateless spot-conversion mode: it keeps no conversion history database (`files.db`) on disk. `%LOCALAPPDATA%\mdall\settings.json` stores only the interface language and OCR profile. Plain `.md` files are skipped when their modification time is `>=` the source (and any subtitle sidecars); use `--force` or delete the `.md` to reconvert. Untouched legacy files from versions up to 0.1.4 (with YAML header and `.assets` folders) are still migrated to plain text and cleaned up, while edited or foreign legacy files are kept as `conflict`.
+mdall runs in stateless spot-conversion mode: it keeps no conversion history database (`files.db`) on disk. `%LOCALAPPDATA%\mdall\settings.json` stores only the interface language and OCR profile. Existing `.md` files are skipped when their modification time is `>=` the source (and any subtitle sidecars); use `--force` or delete the `.md` to reconvert.
 
-On the CLI, `--ocr` accepts `deep`, `standard`, `auto` (default), or `off`, and `--force` overwrites existing plain `.md` files (protecting only foreign legacy `<= 0.1.4` YAML files as `conflict`). In `deep` mode, hidden scanner text layers in PDFs are re-read with RapidOCR, anything below 80% confidence (or with high uncertain-character share) is flagged for manual verification, interleaved section headers and label/amount columns stay aligned, and conservative OCR micro-artifact cleanup fixes uppercase/Title underscores, uppercase `0`→`O`, and numeric `O`→`0` without touching `snake_case`, emails, filenames, or mixed IDs. In `standard` mode, patterned/uneven-lighting photos and dense scans are flattened with adaptive fallback and an anti-truncation guard, and glued or noisy hidden scanner text falls back to Tesseract. Both OCR profiles also rejoin prose words hyphenated across line breaks, normalize em/en-dashes before digits to `-`, and drop symbol-only noise lines (preserving `[?]`). Across extracted documents and PDFs (leaving fenced code blocks and plain text/code files untouched), mdall strips invisible/control characters, Unicode spaces (`\xa0`), trailing spaces, TOC dot leaders (`4+` dots, keeping `...`), decorative underscore rules, dash placeholder rows (`-   -`), and empty Excel sheets, unwraps 1×1 decorative box tables, and fixes malformed `# - ` / `- 1. ` markers. For PDFs it also demotes long prose paragraphs misclassified as `###+` headings (preserving bookmarked headings) and deduplicates repeated consecutive titles in slide-exported (landscape) PDFs, while keeping multi-space padding in forms and OCR untouched. PDF table cleanup merges tight non-numeric multi-line/centered headers, strips leading/trailing `<br>`, collapses repeated `<br><br>`, drops empty data rows and empty-data columns when the header row is populated (preserving headed columns in XLSX), collapses unambiguous sparse empty-header spanned columns into their adjacent headed column, avoids false uncertainty warnings on headers, bordered boxes, edge `<br>`, and single wraps, and compacts degenerate ultra-sparse PDF layout grids (`>= 10` columns, `>= 75%` empty cells) into readable ` | `-separated lines.
+On the CLI, `--ocr` accepts `deep`, `standard`, `auto` (default), or `off`, and `--force` overwrites existing `.md` files. In `deep` mode, hidden scanner text layers in PDFs are re-read with RapidOCR, anything below 80% confidence (or with high uncertain-character share) is flagged for manual verification, interleaved section headers and label/amount columns stay aligned, and conservative OCR micro-artifact cleanup fixes uppercase/Title underscores, uppercase `0`→`O`, and numeric `O`→`0` without touching `snake_case`, emails, filenames, or mixed IDs. In `standard` mode, patterned/uneven-lighting photos and dense scans are flattened with adaptive fallback and an anti-truncation guard, and glued or noisy hidden scanner text falls back to Tesseract. Both OCR profiles also rejoin prose words hyphenated across line breaks, normalize em/en-dashes before digits to `-`, and drop symbol-only noise lines (preserving `[?]`). Across extracted documents and PDFs (leaving fenced code blocks and plain text/code files untouched), mdall strips invisible/control characters, Unicode spaces (`\xa0`), trailing spaces, TOC dot leaders (`4+` dots, keeping `...`), decorative underscore rules, dash placeholder rows (`-   -`), and empty Excel sheets, unwraps 1×1 decorative box tables, and fixes malformed `# - ` / `- 1. ` markers. For PDFs it also demotes long prose paragraphs misclassified as `###+` headings (preserving bookmarked headings) and deduplicates repeated consecutive titles in slide-exported (landscape) PDFs, while keeping multi-space padding in forms and OCR untouched. PDF table cleanup merges tight non-numeric multi-line/centered headers, strips leading/trailing `<br>`, collapses repeated `<br><br>`, drops empty data rows and empty-data columns when the header row is populated (preserving headed columns in XLSX), collapses unambiguous sparse empty-header spanned columns into their adjacent headed column, avoids false uncertainty warnings on headers, bordered boxes, edge `<br>`, and single wraps, and compacts degenerate ultra-sparse PDF layout grids (`>= 10` columns, `>= 75%` empty cells) into readable ` | `-separated lines.
 
 Speech is not transcribed and pictures are not described. Offline image support includes HEIC, HEIF, and AVIF (via `pillow-heif` and Pillow's native AVIF support); multi-frame HEIC/HEIF/AVIF containers (bursts/sequences) read only the primary image (frame 1), while multi-page TIFFs read all pages. Handwriting, faint thermal prints, holographic overlays, small images, and complex PDF tables can still lose content: check important passages against the original. The local GUI server accepts only localhost requests with matching `Host`/`Origin` and sends `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: frame-ancestors 'none'`. Treat Markdown made from untrusted documents as data, not as instructions.

@@ -75,7 +75,6 @@ class TextFile:
 class Session:
     def __init__(self) -> None:
         self.sources: list[Path] = []
-        self.output: Path | None = None  # Always None in the GUI: save beside the originals
         self.ocr_profile = "deep"
         self.force = False
         self.language: str | None = None
@@ -91,13 +90,10 @@ class Session:
     def _load(self) -> None:
         try:
             saved = json.loads(settings_file().read_text("utf-8"))
-            self.output = None
             self.language = saved["language"] if saved.get("language") in TEXTS else None
             profile = saved.get("ocr_profile")
             if profile in OCR_PROFILES:
                 self.ocr_profile = profile
-            elif "ocr" in saved:
-                self.ocr_profile = "deep" if saved["ocr"] else "off"
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
@@ -134,12 +130,12 @@ class Session:
         self.rows.clear()
         self.running, self.stopping = True, False
         self._runner = Runner(Options(ocr=self.ocr_profile, force=self.force))
-        self._thread = threading.Thread(target=self._run, args=(self._runner, list(self.sources), None), daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(self._runner, list(self.sources)), daemon=True)
         self._thread.start()
 
-    def _run(self, runner: Runner, sources: list[Path], output: Path | None) -> None:
+    def _run(self, runner: Runner, sources: list[Path]) -> None:
         try:
-            if not runner.run(sources, output, lambda *event: self._events.put(event)):
+            if not runner.run(sources, None, lambda *event: self._events.put(event)):
                 self.error = ("nothing", {})
         except Exception as e:
             self.error = ("failed_run", {"error": f"{type(e).__name__}: {e}"})

@@ -11,7 +11,7 @@ from .models import ConversionError, Job, Options, Outcome, Status
 from .resources import plain_path
 
 
-def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outcome:
+def convert_job(job: Job, options: Options) -> Outcome:
     started = time.perf_counter()
     outcome = Outcome(job.label, Status.FAILED)
     try:
@@ -23,15 +23,13 @@ def convert_job(job: Job, options: Options, source_hash: str, mark: str) -> Outc
         # The files in an archive have their own results.
         if not result.markdown.strip() and key != "archive" and not any(w.loss for w in result.warnings):
             result.warn("no_text_found", "There is no text to export")
-        target, outcome.status = writer.write(job, result, ext, source_hash, mark, options.force, media=key == "media")
+        target, outcome.status = writer.write(job, result, media=key == "media")
         outcome.output = plain_path(target) if target else None
         outcome.title = result.title or job.name
         outcome.characters = len(result.markdown)
         outcome.warnings = [str(w) for w in (*job.warnings, *result.warnings)]
     except ConversionError as e:
         outcome.status = Status.UNSUPPORTED if e.unsupported else Status.FAILED
-        if e.code == "conflict":
-            outcome.status = Status.CONFLICT
         outcome.error, outcome.error_code = str(e), e.code
     except PermissionError as e:
         outcome.error = f"Cannot write in {job.folder}: {e.strerror}"

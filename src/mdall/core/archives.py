@@ -13,7 +13,6 @@ from typing import IO
 
 from .models import ConversionError, Job, Warn
 from .textio import decode
-from .writer import MARKER
 
 # What the libraries raise on a damaged archive.
 BROKEN = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError, NotImplementedError, ValueError)
@@ -102,7 +101,7 @@ def expand(job: Job, folder: Path, check: Callable[[], None] = lambda: None) -> 
             if safe is None:
                 warnings.append(Warn("archive_member_skipped", f"Unsafe path in the archive: {name!r}"))
                 continue
-            if safe.startswith("__MACOSX/") or safe.rsplit("/", 1)[-1] in (".DS_Store", "Thumbs.db", MARKER):
+            if safe.startswith("__MACOSX/") or safe.rsplit("/", 1)[-1] in (".DS_Store", "Thumbs.db"):
                 continue
             if len(jobs) >= MAX_FILES or total + size > MAX_BYTES or (size > 50 * _CHUNK and size > packed * MAX_RATIO):
                 warnings.append(Warn("archive_limit", f"Not extracted, over the size or file limits: {name}"))

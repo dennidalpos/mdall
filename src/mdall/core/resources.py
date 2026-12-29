@@ -21,7 +21,7 @@ def vendor_dir() -> Path:
 
 
 def data_dir() -> Path:
-    """Where mdall keeps its settings and what it remembers of the files it wrote."""
+    """Where mdall keeps its settings."""
     return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "mdall"
 
 

@@ -11,7 +11,6 @@ class Status(StrEnum):
     FAILED = "failed"
     UNSUPPORTED = "unsupported"
     SKIPPED = "skipped"
-    CONFLICT = "conflict"
     CANCELLED = "cancelled"
 
 
@@ -29,7 +28,6 @@ LOSS = {
     "no_text_found": True,
     "ocr_low_confidence": True,
     "ocr_used": False,
-    "old_pictures_kept": False,
     "scanner_text": False,
     "speech_not_transcribed": True,
     "subtitles_unreadable": True,
@@ -64,10 +62,6 @@ class Options:
     def ocr_mode(self) -> str:
         return "standard" if self.ocr == "auto" else self.ocr
 
-    def key(self) -> str:
-        """The options that change the output, used to decide if a file is up to date."""
-        return f"ocr={self.ocr_mode};languages={self.languages}"
-
 
 @dataclass(frozen=True)
 class Job:
@@ -82,8 +76,6 @@ class Job:
     target: Path | None = None  # the Markdown file, see writer.assign
     home: str = ""  # the folder of the document, also when `source` is a temporary copy from an archive
     apart: bool = False  # the Markdown goes in a chosen folder, where documents from many folders can meet
-    after: str = ""  # the `rel` of a job to finish first: it may free the name of this one, see writer.assign
-    plain: str = ""  # the label to remember, if `label` has a tag that is only for the list of results
     source_mtime_ns: int = 0  # parent archive mtime for extracted members
 
     @property

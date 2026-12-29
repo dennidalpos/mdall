@@ -6,7 +6,7 @@ from pathlib import Path
 
 import samples
 
-from mdall.core import formats, worker, writer
+from mdall.core import formats, worker
 from mdall.core.models import Options
 from mdall.core.runner import plan
 
@@ -39,14 +39,12 @@ def test_no_network(tmp_path, monkeypatch):
     source, out, options = samples.build(tmp_path / "in"), tmp_path / "out", Options()
     done = 0
     for job in plan([source], out):
-        digest = writer.sha256(job.source)
-        done += worker.convert_job(job, options, digest, "x").status in ("ok", "partial")
+        done += worker.convert_job(job, options).status in ("ok", "partial")
     assert done >= 18
     # Also verify deep OCR runs completely offline without any network call.
     deep_out = tmp_path / "deep"
     deep_done = 0
     for job in plan([source / "foto.png", source / "scatto.heic", source / "scansione.pdf"], deep_out):
-        digest = writer.sha256(job.source)
-        deep_done += worker.convert_job(job, Options(ocr="deep"), digest, "x").status in ("ok", "partial")
+        deep_done += worker.convert_job(job, Options(ocr="deep")).status in ("ok", "partial")
     assert deep_done == 3
     assert used == []

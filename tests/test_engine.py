@@ -1,6 +1,5 @@
 """Skipping, edited files, names, limits, time-outs."""
 
-import hashlib
 import io
 import json
 import os
@@ -12,7 +11,6 @@ import time
 import zipfile
 from pathlib import Path
 
-import older
 import pytest
 import samples
 from conftest import convert
@@ -22,10 +20,9 @@ from mdall import cli
 from mdall.core import Options, Outcome, Runner, Status, archives, writer
 from mdall.core import runner as runner_module
 from mdall.core.archives import safe_name
-from mdall.core.models import ConversionError, Result
+from mdall.core.models import Result
 from mdall.core.runner import plan
 from mdall.core.textio import decode
-from mdall.core.worker import convert_job
 
 
 def only(converted):
@@ -75,10 +72,6 @@ def test_plain_markdown_uses_mtime_and_force(tmp_path):
     assert target.read_text("utf-8") == "due\n"
 
 
-def tree(folder):
-    return {p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else None for p in folder.rglob("*")}
-
-
 def test_stateless_overwrites_plain_markdown_on_force_and_skips_when_newer(tmp_path):
     source = tmp_path / "a.txt"
     source.write_text("uno", "utf-8")
@@ -97,10 +90,10 @@ def job_of(source, out=None):
     return job
 
 
-def made(source, text="testo", mark="0", force=False):
+def made(source, text="testo"):
     """Write the file of a document without running a converter."""
     job = job_of(source)
-    writer.write(job, Result(text, "test"), "txt", writer.sha256(source), mark, force)
+    writer.write(job, Result(text, "test"))
     return job
 
 
@@ -110,20 +103,6 @@ def doc(tmp_path):
     folder.mkdir()
     (folder / "doc.txt").write_text("testo", "utf-8")
     return folder / "doc.txt"
-
-
-@pytest.mark.parametrize("force", [False, True])
-def test_legacy_markdown_edited_while_converting_is_kept(doc, force):
-    old = older.of(doc, "doc.md")
-    old.write_text(old.read_text("utf-8") + "\nmia nota", "utf-8")
-    job = job_of(doc)
-    now = tree(doc.parent)
-    if force:
-        assert convert_job(job, Options(force=True), "1", "1").status == "ok"
-        assert "mia nota" not in old.read_text("utf-8")
-    else:
-        assert convert_job(job, Options(), "1", "1").status == "conflict"
-        assert tree(doc.parent) == now
 
 
 def test_markdown_read_by_another_worker_is_still_replaced(doc):
@@ -160,104 +139,14 @@ def test_without_a_text_there_is_no_file(mixed, name):
 
 def test_empty_result_does_not_delete_plain_markdown(doc):
     job = made(doc)
-    assert writer.write(job, Result("", "test"), "txt", "1", "1") == (None, "ok")
+    assert writer.write(job, Result("", "test")) == (None, "ok")
     assert job.target.exists() and job.target.read_text("utf-8") == "testo\n"
-    # An untouched legacy <= 0.1.4 file is removed if the document now has no text.
-    old = older.of(doc, "doc.md")
-    assert writer.write(job, Result("", "test"), "txt", "1", "1") == (None, "ok")
-    assert not old.exists()
-    # An edited legacy file is kept even with force when the new text is empty.
-    old = older.of(doc, "doc.md")
-    old.write_text(old.read_text("utf-8") + "mia nota", "utf-8")
-    with pytest.raises(ConversionError, match="edited"):
-        writer.write(job, Result("", "test"), "txt", "1", "1", True)
-    assert "mia nota" in old.read_text("utf-8")
 
 
 def test_no_database_is_created_in_appdata(tmp_path, app_data):
     (tmp_path / "a.txt").write_text("uno", "utf-8")
     assert only(convert(tmp_path)).status == "ok"
     assert not (app_data / "mdall" / "files.db").exists()
-
-
-@pytest.mark.parametrize("force", [False, True])
-def test_old_file_becomes_only_text_and_its_pictures_go(doc, force):
-    old = older.of(doc, "doc.md", pictures={"a.png": b"picture"})
-    assert only(convert(doc.parent, force=force)).status == "ok"
-    assert old.read_text("utf-8") == "testo\n"
-    assert sorted(p.name for p in doc.parent.iterdir()) == ["doc.md", "doc.txt"]
-
-
-def damage(assets, how):
-    if how == "added":
-        (assets / "mia.txt").write_text("mia", "utf-8")
-    elif how == "subfolder":
-        (assets / "mie").mkdir()
-    elif how == "changed":
-        (assets / "a.png").write_bytes(b"mia")
-    elif how == "outside":
-        digest = hashlib.sha256((assets.parent / "doc.txt").read_bytes()).hexdigest()
-        (assets / "_mdall.json").write_text(json.dumps({"source": "doc.txt", "files": {"../doc.txt": digest}}), "utf-8")
-
-
-@pytest.mark.parametrize("how", ["added", "subfolder", "changed", "outside", "edited"])
-def test_old_file_with_something_of_the_user_stays(doc, how):
-    old = older.of(doc, "doc.md", pictures={"a.png": b"picture"})
-    damage(writer.assets_of(old), how)
-    if how == "edited":
-        old.write_text(old.read_text("utf-8") + "mia nota", "utf-8")
-    before = tree(doc.parent)
-    assert only(convert(doc.parent)).status == "conflict"
-    assert tree(doc.parent) == before
-    # With force the text is replaced, but what the user put in the folder stays.
-    done = only(convert(doc.parent, force=True))
-    assert done.status == "ok" and old.read_text("utf-8") == "testo\n"
-    assert writer.assets_of(old).exists() == (how != "edited")
-    assert any("old_pictures_kept" in w for w in done.warnings) == (how != "edited")
-    if how != "edited":
-        assert {f"doc.assets/{k}": v for k, v in tree(writer.assets_of(old)).items()}.items() <= before.items()
-        # What is in the folder is not a document to convert.
-        assert list(convert(doc.parent).outcomes) == ["doc.txt"]
-
-
-BAD_MARKERS = [b"", b"\xff", b"[]", b'{"source": "doc.txt"}', b'{"source": "doc.txt", "files": ["a.png"]}', b"[" * 100_000]
-
-
-@pytest.mark.parametrize("marker", [None, *BAD_MARKERS], ids=lambda marker: repr(marker and marker[:30]))
-def test_pictures_folder_that_cannot_be_checked_stays(doc, marker):
-    old = older.of(doc, "doc.md", pictures={"a.png": b"picture"})
-    file = writer.assets_of(old) / "_mdall.json"
-    if marker is None:  # as version 0.1.0 made them
-        file.unlink()
-    else:
-        file.write_bytes(marker)
-    before = tree(writer.assets_of(old))
-    convert(doc.parent, force=True)
-    assert old.read_text("utf-8") == "testo\n" and tree(writer.assets_of(old)) == before
-
-
-def test_pictures_folder_with_some_deleted_pictures_goes(doc):
-    old = older.of(doc, "doc.md", pictures={"a.png": b"one", "b.png": b"two"})
-    (writer.assets_of(old) / "a.png").unlink()
-    assert only(convert(doc.parent)).status == "ok"
-    assert not writer.assets_of(old).exists()
-
-
-def test_pictures_used_by_another_markdown_stay(doc):
-    old = older.of(doc, "doc.md", pictures={"a.png": b"picture"})
-    (doc.parent / "copia.md").write_bytes(old.read_bytes())
-    before = tree(writer.assets_of(old))
-    done = only(convert(doc.parent))
-    assert done.status == "ok" and "old_pictures_kept" in done.warnings[0]
-    assert old.read_text("utf-8") == "testo\n" and tree(writer.assets_of(old)) == before
-
-
-def test_pictures_folder_without_its_markdown(doc):
-    """What was left when a run was killed does not keep the document from its name."""
-    old = older.of(doc, "doc.md", pictures={"a.png": b"picture"})
-    old.unlink()
-    assert only(convert(doc.parent)).output == str(old)
-    assert not writer.assets_of(old).exists()
 
 
 def test_folder_of_the_user_with_the_name_of_a_pictures_folder(doc):
@@ -269,35 +158,9 @@ def test_folder_of_the_user_with_the_name_of_a_pictures_folder(doc):
     assert len(convert(doc.parent).outcomes) == 2
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
-def test_junction_as_pictures_folder_is_left_alone(doc, tmp_path):
-    old = older.of(doc, "doc.md", pictures={"a.png": b"picture"})
-    assets, elsewhere = writer.assets_of(old), tmp_path / "altrove"
-    assets.rename(elsewhere)
-    subprocess.run(["cmd", "/c", "mklink", "/J", str(assets), str(elsewhere)], capture_output=True, check=True)
-    before = tree(elsewhere)
-    convert(doc, force=True)
-    assert assets.is_junction() and tree(elsewhere) == before
-
-
-def test_old_index_and_index_of_the_user_are_not_touched(doc, tmp_path):
-    out = tmp_path / "out"
-    for text in ("---\noutput_sha256: x\n---\n\nelenco\n", "miei appunti"):
-        out.mkdir(exist_ok=True)
-        (out / "_index.md").write_text(text, "utf-8")
-        assert only(convert(doc.parent, out, force=True)).status == "ok"
-        assert (out / "_index.md").read_text("utf-8") == text
-        assert sorted(p.name for p in out.iterdir()) == ["_index.md", "doc.md"]
-
-
-def test_marker_inside_an_archive_is_not_converted(tmp_path):
-    source = tmp_path / "in"
-    source.mkdir()
-    with zipfile.ZipFile(source / "a.zip", "w") as z:
-        z.writestr("doc.txt", "testo")
-        z.writestr("doc.assets/_mdall.json", '{"source": "doc.txt", "files": {}}')
-    assert not [name for name in convert(source).outcomes if "_mdall" in name]
-    assert not list(source.rglob("_mdall*"))
+def test_stale_staging_file_is_ignored(doc):
+    (doc.parent / ".mdall-0a1b2c3d").write_text("partial", "utf-8")
+    assert [j.source.name for j in plan([doc.parent], None)] == ["doc.txt"]
 
 
 def test_namesakes_keep_the_extension(tmp_path):
@@ -445,19 +308,6 @@ def test_reader_of_the_output_that_closes(tmp_path):
     errors = run.stderr.read()
     assert (run.wait(60), errors) == (0, b"")
     assert len(list(tmp_path.glob("*.md"))) == 3
-
-
-def test_huge_file_stops_while_it_is_read(doc, monkeypatch):
-    runner = Runner(Options(), workers=1)
-    real = writer.sha256
-
-    def slow(path, check=lambda: None):
-        runner.cancel()
-        return real(path, check)
-
-    monkeypatch.setattr(writer, "sha256", slow)
-    assert [o.status for o in runner.run([doc])] == ["cancelled"]
-    assert not doc.with_suffix(".md").exists()
 
 
 def test_extracted_files_go_as_soon_as_an_archive_is_given_up(doc, monkeypatch):

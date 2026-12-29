@@ -25,7 +25,6 @@ COLORS = {
     "ok": "#157347",
     "partial": "#a85a00",
     "failed": "#b02a37",
-    "conflict": "#6f42c1",
     "skipped": "#2b6cb0",
     "running": "#0b7285",
     "unsupported": "#495057",
@@ -33,7 +32,7 @@ COLORS = {
     "queued": "#6c6558",
 }
 # What needs attention comes first once the run is over.
-ORDER = ["failed", "conflict", "partial", "unsupported", "cancelled", "running", "queued", "ok", "skipped"]
+ORDER = ["failed", "partial", "unsupported", "cancelled", "running", "queued", "ok", "skipped"]
 CSS = Path(__file__).with_name("style.css").read_text("utf-8")
 
 session = Session()

@@ -12,11 +12,9 @@ import time
 import zipfile
 from pathlib import Path
 
-import older
 import pytest
 from conftest import convert
 from PIL import Image, ImageDraw, ImageFont, TiffImagePlugin
-from typer.testing import CliRunner
 
 from mdall.core import Options, Runner, writer
 from mdall.core.models import ConversionError, Result
@@ -178,10 +176,10 @@ def test_network_paths_are_shown_as_usual():
 
 def test_unknown_language_in_the_settings(tmp_path, monkeypatch):
     file = tmp_path / "settings.json"
-    file.write_text(json.dumps({"output": None, "language": "fr", "ocr": False}), "utf-8")
+    file.write_text(json.dumps({"language": "fr", "ocr_profile": "off"}), "utf-8")
     monkeypatch.setattr(gui, "settings_file", lambda: file)
     session = gui.Session()
-    assert session.language is None and session.ocr_profile == "off" and session.output is None
+    assert session.language is None and session.ocr_profile == "off"
 
 
 def document(folder: Path, name: str, text: str) -> Path:
@@ -194,11 +192,9 @@ def send(out: Path, *sources: Path, force: bool = False) -> list[tuple[str, str]
     """One run towards `out`, without the worker processes. Returns the Markdown file and the status of each source."""
     done = {}
     for job in plan(sources, out):
-        digest = writer.sha256(job.source)
-        mark = writer.fingerprint(job, Options(), digest, False)
-        state = writer.check_existing(job, mark, force)[0]
+        state = writer.check_existing(job, force)
         if state is None:
-            state = writer.write(job, Result(job.source.read_text("utf-8"), "test"), "txt", digest, mark, force)[1]
+            state = writer.write(job, Result(job.source.read_text("utf-8"), "test"))[1]
         done[job.source] = (job.target.relative_to(out).as_posix(), state.value)
     return [done[source] for source in sources]
 
@@ -209,14 +205,7 @@ def tagged(source: Path) -> str:
 
 
 def bodies(out: Path) -> dict[str, str]:
-    found = {p.relative_to(out).as_posix(): p.read_text("utf-8") for p in out.rglob("*.md")}
-    return {name: older.without_header(text).strip() for name, text in found.items()}
-
-
-def without_folder(path: Path) -> None:
-    """Make the file as earlier versions did."""
-    about = {key: value for key, value in writer.read_header(path)[0].items() if key != "source_folder_id"}
-    older.write(path, older.without_header(path.read_text("utf-8")).strip(), about)
+    return {p.relative_to(out).as_posix(): p.read_text("utf-8").strip() for p in out.rglob("*.md")}
 
 
 @pytest.fixture
@@ -254,12 +243,6 @@ def beside(*sources: Path) -> list[tuple[str, str]]:
     return [found[source.parent] for source in sources]
 
 
-def written_before(source: Path, name: str, text: str, label: str = "", out: Path | None = None) -> Path:
-    """A Markdown file with a picture as an earlier version wrote it, for a document that had a namesake in the run."""
-    about = {"source": label or f"{tagged(source)}.txt", "source_sha256": writer.sha256(source), "fingerprint": "0"}
-    return older.write((out or source.parent) / name, text, about, {"i.png": text.encode()})
-
-
 def content(*folders: Path) -> dict[Path, bytes]:
     return {p: p.read_bytes() for folder in folders for p in folder.rglob("*") if p.is_file()}
 
@@ -273,9 +256,6 @@ def test_namesakes_next_to_their_sources_keep_their_files(pair):
         assert beside(*sources) == [("report.md", "skipped")] * len(sources)
     assert content(a.parent, b.parent) == before
     # Also when a source is updated (newer mtime), it reconverts cleanly in place.
-    import os
-    import time
-
     b.write_text("secondo nuovo", "utf-8")
     newer = max(time.time(), b.with_suffix(".md").stat().st_mtime) + 2.0
     os.utime(b, (newer, newer))
@@ -296,57 +276,6 @@ def test_the_text_does_not_depend_on_a_namesake_in_the_run(tmp_path):
         assert not archive.with_suffix(".md").exists()
         inner = archive.with_name("dati.zip.contents") / "a.md"
         assert inner.read_text("utf-8").strip() == archive.parent.name
-
-
-@pytest.mark.parametrize("together", [False, True])
-def test_second_copy_of_an_earlier_version_is_removed(pair, together):
-    a, b, _ = pair
-    written_before(b, "report.md", "vecchio")
-    written_before(b, "report.txt.md", "vecchio")
-    assert len(list(b.parent.iterdir())) == 5
-    assert beside(*([a, b] if together else [b]))[-1] == ("report.md", "ok")
-    assert sorted(p.name for p in b.parent.iterdir()) == ["report.md", "report.txt"]
-    assert bodies(b.parent) == {"report.md": "secondo"}
-
-
-def test_second_copy_that_the_user_edited_is_kept(pair):
-    _, b, _ = pair
-    written_before(b, "report.md", "vecchio")
-    second = written_before(b, "report.txt.md", "vecchio")
-    with second.open("a", encoding="utf-8") as f:
-        f.write("mia nota")
-    before = {p: data for p, data in content(b.parent).items() if "report.txt." in str(p)}
-    assert len(before) == 3
-    assert beside(b) == [("report.md", "ok")]
-    assert before.items() <= content(b.parent).items()
-    assert bodies(b.parent)["report.md"] == "secondo"
-
-
-def test_second_copy_with_changed_pictures_is_kept(pair):
-    _, b, _ = pair
-    written_before(b, "report.md", "vecchio")
-    second = written_before(b, "report.txt.md", "vecchio")
-    (writer.assets_of(second) / "mio.txt").write_text("mio", "utf-8")
-    assert beside(b) == [("report.md", "ok")]
-    assert second.exists() and (writer.assets_of(second) / "mio.txt").read_text("utf-8") == "mio"
-
-
-def test_edited_file_of_a_namesake_is_kept(pair):
-    a, b, _ = pair
-    with written_before(b, "report.md", "vecchio").open("a", encoding="utf-8") as f:
-        f.write("mia nota")
-    written_before(b, "report.txt.md", "vecchio")
-    before = content(b.parent)
-    assert beside(a, b) == [("report.md", "ok"), ("report.md", "conflict")]
-    assert content(b.parent) == before
-
-
-def test_file_with_the_tag_of_another_folder_is_kept(pair):
-    a, b, _ = pair
-    written_before(b, "report.md", "vecchio", label=f"{tagged(a)}.txt")
-    before = content(b.parent)
-    assert beside(b) == [("report.txt.md", "ok")]
-    assert before.items() <= content(b.parent).items()
 
 
 def test_next_to_the_original_the_header_has_no_folder(tmp_path):
@@ -417,143 +346,6 @@ def test_the_text_of_a_document_that_is_gone_stays(logs):
         assert f"testo {end}" in bodies(there)[f"report.{end}.md"]
 
 
-def test_old_name_of_two_extensions_is_replaced(logs):
-    (log, *others), out, there = logs
-    old = written_before(log, "report.txt.md", "vecchio", log.name, out)
-    # All together: report.txt waits until its name is free.
-    assert {str(o.status) for o in Runner(Options(), workers=4).run([*others, log], out)} == {"ok"}
-    assert bodies(there).keys() == {"report.txt.log.md", "report.txt.md", "report.csv.md"}
-    assert bodies(there)["report.txt.md"] == "testo txt" and not writer.assets_of(old).exists()
-    assert {str(o.status) for o in Runner(Options(), workers=4).run([*others, log], out)} == {"skipped"}
-
-
-@pytest.mark.parametrize("force", [False, True])
-@pytest.mark.parametrize("edited", [False, True])
-def test_old_name_of_two_extensions_is_not_taken_by_another_document(logs, edited, force):
-    (log, *others), out, there = logs
-    old = written_before(log, "report.txt.md", "vecchio", log.name, out)
-    if edited:
-        old.write_text(old.read_text("utf-8") + "mia nota", "utf-8")
-    before = old.read_bytes()
-    log.unlink()
-    done = {o.source: str(o.status) for o in Runner(Options(force=force), workers=2).run(others, out)}
-    assert done == {"report.txt": "conflict", "report.csv": "ok"}
-    # Also when it appears during the conversion.
-    (job,) = plan(others[:1], out)
-    with pytest.raises(ConversionError, match="another document"):
-        writer.write(job, Result("nuovo", "test"), "txt", "0", "0", force)
-    assert old.read_bytes() == before and writer.assets_of(old).exists()
-    # Its own document is back: the old file goes away, if the user did not write in it.
-    document(log.parent, log.name, "testo txt.log")
-    Runner(Options(), workers=2).run([log], out)
-    assert "testo txt.log" in bodies(there)["report.txt.log.md"] and old.exists() == edited
-
-
-def test_old_file_of_another_folder_is_kept(pair):
-    a, b, out = (source.with_name("report.txt.log") for source in pair)
-    out = pair[2]
-    a.write_text("testo a", "utf-8")
-    b.write_text("testo b", "utf-8")
-    written_before(a, "report.txt.md", "testo a", a.name, out)  # its legacy header does not say the folder
-    pair[0].unlink()
-    csv = document(b.parent, "report.csv", "x").resolve()
-    assert send(out, b, pair[1], csv) == [("report.txt.log.md", "ok"), ("report.txt.md", "conflict"), ("report.csv.md", "ok")]
-    assert "testo a" in bodies(out)["report.txt.md"]
-
-
-@pytest.mark.parametrize("sibling", [False, True])
-def test_long_name_of_an_unknown_folder_is_not_overwritten(pair, sibling):
-    a, b = (source.with_name("report.txt.log") for source in pair[:2])
-    out = pair[2]
-    a.write_text("testo a", "utf-8")
-    b.write_text("testo b", "utf-8")
-    if not sibling:
-        pair[0].unlink()
-    with written_before(a, "report.txt.md", "testo a", a.name, out).open("a", encoding="utf-8") as f:
-        f.write("mia nota")
-    written_before(b, "report.txt.log.md", "testo b", b.name, out)
-    before = content(out)
-    assert send(out, a) == [(f"report.txt-{tagged(a)[-6:]}.log.md", "ok")]
-    assert before.items() <= content(out).items()
-    assert send(out, b, a)[0] == ("report.txt.log.md", "ok")
-    assert {state for _, state in send(out, b, a)} == {"skipped"}
-
-
-def test_old_name_that_could_not_be_removed_goes_in_the_next_run(logs, monkeypatch):
-    (log, *others), out, there = logs
-    old = written_before(log, "report.txt.md", "vecchio", log.name, out)
-    out_of = out or there
-
-    def run():
-        done = {}
-        for job in sorted(plan([*others, log], out), key=lambda job: bool(job.after)):
-            digest = writer.sha256(job.source)
-            state = writer.check_existing(job, digest, False)[0]
-            if state is None:
-                try:
-                    state = writer.write(job, Result("nuovo", "test"), "txt", digest, digest)[1]
-                except PermissionError:
-                    state = "failed"
-            done[job.target.relative_to(out_of).as_posix()] = str(state)
-        return done
-
-    def locked(*_):
-        raise PermissionError
-
-    with monkeypatch.context() as patch:
-        patch.setattr(writer, "_drop_old_name", locked)
-        assert run()["report.txt.md"] == "conflict"
-    assert run()["report.txt.md"] == "conflict"
-    assert old.exists()
-
-
-@windows
-@pytest.mark.parametrize("label", ["Report.txt.log", "tag"])
-def test_old_name_with_other_capitals_is_replaced(pair, label):
-    b = pair[1]
-    log = document(b.parent, "Report.txt.log", "x").resolve()
-    label = f"Report.txt-{tagged(b)[-6:]}.log" if label == "tag" else label
-    old = written_before(log, "Report.txt.md", "vecchio", label)
-    log = log.rename(log.with_name("report.txt.log"))
-    document(b.parent, "report.csv", "x")
-    assert beside(log) == [("report.txt.log.md", "ok")]
-    assert beside(b) == [("report.txt.md", "ok")] and old.read_text("utf-8").endswith("secondo\n")
-
-
-def test_only_who_needs_the_name_waits(logs):
-    (log, *others), out, _ = logs
-    json_ = document(log.parent, "report.txt.json", "{}").resolve()
-    sources = [*others, json_, log]
-    assert not any(job.after for job in plan(sources, out))
-    written_before(log, "report.txt.md", "vecchio", log.name, out)
-    assert {job.source.name: job.after for job in plan(sources, out) if job.after} == {"report.txt": "report.txt.log"}
-
-
-def test_old_name_with_a_tag_is_not_taken_by_another_document(pair):
-    b = pair[1]
-    log = document(b.parent, "report.txt.log", "x").resolve()
-    old = written_before(log, "report.txt.md", "vecchio", f"report.txt-{tagged(b)[-6:]}.log")
-    document(b.parent, "report.csv", "x")
-    assert beside(b) == [("report.txt.md", "conflict")]
-    assert beside(log) == [("report.txt.log.md", "ok")]
-    assert not old.exists()
-    assert beside(b) == [("report.txt.md", "ok")]
-
-
-def test_short_name_stays_when_another_folder_took_the_long_one(pair, tmp_path):
-    out = pair[2]
-    a = document(tmp_path / "Rossi", "report.2024", "primo").resolve()
-    assert send(out, a) == [("report.md", "ok")]
-    other = document(tmp_path / "Neri", "report.2024.txt", "altro").resolve()
-    assert send(out, other) == [("report.2024.md", "ok")]
-    document(a.parent, "report.csv", "x")  # two new documents would both get the long name
-    a.write_text("primo nuovo", "utf-8")
-    newer = max(time.time(), (out / "report.md").stat().st_mtime) + 2.0
-    os.utime(a, (newer, newer))
-    assert send(out, a) == [("report.md", "ok")]
-    assert bodies(out) == {"report.md": "primo nuovo", "report.2024.md": "altro"}
-
-
 @pytest.fixture(params=[False, True], ids=["beside", "apart"])
 def place(request, tmp_path):
     """The folder of the documents, the chosen folder if there is one, and where the Markdown files go."""
@@ -565,12 +357,10 @@ def place(request, tmp_path):
 def run_in(source: Path, out: Path | None, force: bool = False) -> dict[str, str]:
     """One run without the worker processes. Returns the status of each document."""
     done = {}
-    for job in sorted(plan([source], out), key=lambda job: bool(job.after)):
-        digest = writer.sha256(job.source)
-        mark = writer.fingerprint(job, Options(), digest, False)
-        state = writer.check_existing(job, mark, force)[0]
+    for job in plan([source], out):
+        state = writer.check_existing(job, force)
         if state is None:
-            state = writer.write(job, Result(job.source.read_text("utf-8"), "test"), "txt", digest, mark, force)[1]
+            state = writer.write(job, Result(job.source.read_text("utf-8"), "test"))[1]
         done[job.source.name] = str(state)
     return done
 
@@ -603,12 +393,6 @@ def test_similar_names_in_an_archive(place):
     assert "vecchio" in bodies(there)["x.zip.contents/makefile.txt.md"]
 
 
-def test_file_of_an_earlier_version_with_a_tag_is_of_the_same_document(tmp_path):
-    source = document(tmp_path, "makefile", "nuovo").resolve()
-    written_before(source, "makefile.md", "vecchio", tagged(source))
-    assert run_in(source, None) == {"makefile": "ok"}
-
-
 def archive(folder: Path, text: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     inner = io.BytesIO()
@@ -631,124 +415,3 @@ def test_archives_with_the_same_name_together(tmp_path):
         want[f"{name}.zip.contents/y.zip.contents/nota.md"] = f"{source.parent.name} interno"
     notes = {name: text for name, text in bodies(out).items() if "nota" in name}
     assert notes == want
-
-
-def leftover(folder: Path, name: str = ".mdall-0a1b2c3d") -> Path:
-    """What a run killed in the middle of the swap leaves: the new text and the old pictures folder."""
-    document(folder / name / "old", "appunti.txt", "mio")
-    document(folder / name / "assets", "nuovo.txt", "immagine")
-    document(folder / name, "md", "testo")
-    return folder / name
-
-
-def snapshot(folder: Path) -> dict[str, bytes | None]:
-    return {p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else None for p in folder.rglob("*")}
-
-
-def codes(done) -> dict[str, tuple[str, str | None]]:
-    return {name: (str(o.status), o.error_code) for name, o in done.outcomes.items()}
-
-
-LEFT = ("conflict", "leftover_folder")
-
-
-def test_folder_left_by_an_interrupted_run_is_not_converted(tmp_path):
-    left = [leftover(tmp_path), leftover(tmp_path / "sub" / "giù", ".mdall-ffffffff")]
-    document(tmp_path, "ok.txt", "x")
-    before = [snapshot(folder) for folder in left]
-    done = convert(tmp_path)
-    assert codes(done) == {".mdall-0a1b2c3d": LEFT, "sub/giù/.mdall-ffffffff": LEFT, "ok.txt": ("ok", None)}
-    assert done.outcomes[".mdall-0a1b2c3d"].output is None
-    assert [snapshot(folder) for folder in left] == before
-
-
-def test_left_folder_given_as_input(tmp_path):
-    left = leftover(tmp_path)
-    before = snapshot(left)
-    assert codes(convert(left)) == {".mdall-0a1b2c3d": LEFT}
-    assert codes(convert(left, tmp_path / "out")) == {".mdall-0a1b2c3d": LEFT}
-    assert snapshot(left) == before
-
-
-def test_left_folder_beside_a_single_file_is_reported(tmp_path):
-    left = leftover(tmp_path)
-    before = snapshot(left)
-    files = [document(tmp_path, name, "x") for name in ("a.txt", "b.txt")]
-    done = {o.source: (str(o.status), o.error_code) for o in Runner(Options()).run(files)}
-    assert done == {".mdall-0a1b2c3d": LEFT, "a.txt": ("ok", None), "b.txt": ("ok", None)}
-    assert snapshot(left) == before
-
-
-def test_left_folders_in_the_chosen_folder_are_reported(tmp_path):
-    source, out = tmp_path / "in", tmp_path / "out"
-    document(source, "a.txt", "x")
-    left = [leftover(source), leftover(out), leftover(out / "sub", ".mdall-ffffffff")]
-    before = [snapshot(folder) for folder in left]
-    done = convert(source, out)
-    assert codes(done) == {
-        ".mdall-0a1b2c3d": LEFT,
-        "out/.mdall-0a1b2c3d": LEFT,
-        "out/sub/.mdall-ffffffff": LEFT,
-        "a.txt": ("ok", None),
-    }
-    assert [snapshot(folder) for folder in left] == before
-
-
-def test_left_folders_with_the_same_path_are_all_reported(tmp_path):
-    copies = [leftover(tmp_path / name / "docs").parent for name in ("x", "y")]
-    done = Runner(Options()).run(copies)
-    assert [o.error_code for o in done] == ["leftover_folder"] * 2
-    assert len({o.source for o in done}) == 2
-
-
-@pytest.mark.parametrize("out", [".", "md"])
-def test_left_folder_is_reported_once_when_input_and_output_overlap(tmp_path, out):
-    leftover(tmp_path / "md")
-    name = "md/.mdall-0a1b2c3d"
-    assert [(j.label, j.target) for j in plan([tmp_path], tmp_path / out)] == [(name, None)]
-
-
-def test_names_that_only_look_like_a_left_folder(tmp_path):
-    names = [".mdall", ".mdall-notes", ".mdall-0a1b2c3", ".mdall-0a1b2c3d4", ".mdall-0a1b2c3g", "x.mdall-0a1b2c3d"]
-    for name in names:
-        document(tmp_path / name, "a.txt", "x")
-    document(tmp_path, ".mdall-ffffffff", "a new text that did not take its place: the next run writes it again")
-    found = sorted(j.rel for j in plan([tmp_path], None))
-    assert found == sorted(f"{name}/a.txt" for name in names)
-    done = convert(tmp_path)
-    assert all(done.outcomes[f"{name}/a.txt"].status == "ok" for name in names)
-
-
-def test_left_folder_in_the_terminal(tmp_path, monkeypatch):
-
-    from mdall.cli import app
-    from mdall.core import runner
-
-    def unwanted(*_):
-        raise AssertionError("a left folder needs no worker and no hash")
-
-    monkeypatch.setattr(runner, "_Worker", unwanted)
-    monkeypatch.setattr(writer, "sha256", unwanted)
-    leftover(tmp_path)
-    plain = CliRunner().invoke(app, ["convert", str(tmp_path)])
-    assert plain.exit_code == 3
-    assert plain.output.splitlines()[0].startswith("conflict    .mdall-0a1b2c3d  (Left by an interrupted run")
-    as_json = CliRunner().invoke(app, ["convert", str(tmp_path), "--json"])
-    assert as_json.exit_code == 3
-    (found,) = json.loads(as_json.output)["files"]
-    assert (found["source"], found["status"], found["error_code"]) == (".mdall-0a1b2c3d", "conflict", "leftover_folder")
-
-
-def test_left_folder_in_the_window(tmp_path, monkeypatch):
-    from mdall.gui.i18n import TEXTS
-
-    monkeypatch.setattr(gui, "settings_file", lambda: tmp_path / "settings.json")
-    leftover(tmp_path / "in" / "sub")
-    session = gui.Session()
-    session.add([str(tmp_path / "in")])
-    session.start()
-    session._thread.join(60)
-    session.refresh()
-    (row,) = session.rows.values()
-    assert (row["file"], row["status"], row["codes"]) == ("sub/.mdall-0a1b2c3d", "conflict", ["leftover_folder"])
-    assert all(TEXTS[language]["leftover_folder"] for language in ("it", "en"))

@@ -18,7 +18,6 @@ dependencies = [
     "pillow-heif>=1.9.0",
     "pypdfium2>=5.16.0",
     "pywebview>=6.2.1",
-    "pyyaml>=6.0.5",
     "rapidocr>=3.10.1",
     "tesserocr>=2.13.0",
     "typer>=0.27.3",

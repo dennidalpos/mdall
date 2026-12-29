@@ -50,7 +50,7 @@ def convert(
     ] = None,
     ocr: Annotated[Ocr, typer.Option(help="Read text in scans and images.")] = Ocr.auto,
     languages: Annotated[str, typer.Option(help="Text recognition languages.")] = "ita+eng",
-    force: Annotated[bool, typer.Option(help="Convert again, and overwrite edited Markdown files.")] = False,
+    force: Annotated[bool, typer.Option(help="Convert again, overwriting existing Markdown files.")] = False,
     timeout: Annotated[float, typer.Option(min=1, help="Seconds allowed for each file.")] = 900,
     workers: Annotated[int | None, typer.Option(min=1, max=32, help="Files converted at the same time.")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print the results as JSON.")] = False,
@@ -79,7 +79,7 @@ def convert(
         say(", ".join(f"{n} {s}" for s, n in count.items()) or "Nothing to convert")
     if count[Status.CANCELLED]:
         raise typer.Exit(EXIT_CANCELLED)
-    if count[Status.FAILED] or count[Status.UNSUPPORTED] or count[Status.CONFLICT]:
+    if count[Status.FAILED] or count[Status.UNSUPPORTED]:
         raise typer.Exit(EXIT_FAILED)
 
 
