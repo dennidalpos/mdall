@@ -105,7 +105,7 @@ class Headings:
                 self.current = level
                 lines[i] = f"{'#' * level} {heading[2] if heading else line.strip()}"
             elif heading and _STEP.fullmatch(heading[2]):
-                lines[i] = f"- {heading[2]}"
+                lines[i] = heading[2]
             elif heading and self.current:
                 lines[i] = f"{'#' * max(len(heading[1]), min(self.current + 1, 6))} {heading[2]}"
         return "\n".join(lines)

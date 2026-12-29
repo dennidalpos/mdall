@@ -11,6 +11,7 @@ from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
+from ..core.clean import clean_ocr_output
 from ..core.models import ConversionError, Options, Result
 from ..core.resources import tessdata
 
@@ -72,7 +73,7 @@ def _read(image: Image.Image, languages: str, dpi: int, sauvola: bool = False) -
     _configure(engine, sauvola)
     engine.SetImage(image)
     engine.SetSourceResolution(dpi)
-    text = engine.GetUTF8Text().strip()
+    text = clean_ocr_output(engine.GetUTF8Text())
     return text, engine.MeanTextConf() if text else 0
 
 
@@ -175,7 +176,7 @@ def _clear(image: Image.Image, languages: str, dpi: int, sauvola: bool = False) 
             sure = [text if c >= CLEAR and len(re.findall(r"\w", text)) >= 4 else GAP for text, c in words]
             if any(text != GAP for text in sure):
                 kept.append(_join(sure))
-        return "\n".join(kept), gaps
+        return clean_ocr_output("\n".join(kept)), gaps
     finally:
         _configure(engine, False)
 

@@ -15,6 +15,7 @@ from pathlib import Path
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 
+from ..core.clean import clean_markdown
 from ..core.models import ConversionError, Job, Options, Result
 from ..core.resources import NO_WINDOW, java
 from ..core.textio import squeeze
@@ -317,4 +318,4 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         result.warn("table_rebuilt", f"{_pages(rebuilt)}: table rebuilt from word positions")
     if unsure:
         result.warn("table_uncertain", f"{_pages(unsure)}: a table may have lost its rows or columns")
-    result.markdown = "\n\n".join(filter(None, parts))
+    result.markdown = clean_markdown("\n\n".join(filter(None, parts)), compact_pdf_tables=True)

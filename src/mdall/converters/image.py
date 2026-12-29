@@ -4,6 +4,7 @@ import math
 
 from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
+from ..core.clean import clean_markdown
 from ..core.models import ConversionError, Job, Options, Result
 from . import ocr
 
@@ -31,5 +32,5 @@ def convert(job: Job, options: Options, ext: str) -> Result:
                         result.warn("no_text_found", f"{where}: no readable text, the picture is not described")
     except (UnidentifiedImageError, Image.DecompressionBombError, SyntaxError) as e:
         raise ConversionError("corrupt_file", f"The image cannot be read: {e}") from e
-    result.markdown = "\n\n".join(parts)
+    result.markdown = clean_markdown("\n\n".join(parts), compact_pdf_tables=False)
     return result

@@ -335,8 +335,19 @@ def _drop_empty_columns(markdown: str) -> str:
         sep = parsed[1]
         if not all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in sep):
             return raw_block
-        data_rows = [row for idx, row in enumerate(parsed) if idx != 1]
-        keep = [col for col in range(ncols) if any(row[col].strip() for row in data_rows)]
+        non_sep = [row for idx, row in enumerate(parsed) if idx != 1]
+        keep = [col for col in range(ncols) if any(row[col].strip() for row in non_sep)]
+        if len(parsed) >= 5 and keep:
+            header = parsed[0]
+            data_only = parsed[2:]
+            if sum(bool(header[col].strip()) for col in keep) / len(keep) >= 0.75:
+                pruned = [
+                    col
+                    for col in keep
+                    if any(row[col].strip() for row in data_only) or bool(re.search(r"<br\s*/?>|\d", header[col], re.IGNORECASE))
+                ]
+                if pruned:
+                    keep = pruned
         if not keep or len(keep) == ncols:
             return raw_block
         rebuilt_lines = ["|" + "|".join(row[col] for col in keep) + "|" for row in parsed]

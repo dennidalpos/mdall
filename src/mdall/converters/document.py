@@ -8,6 +8,7 @@ import re
 import zipfile
 from pathlib import Path
 
+from ..core.clean import clean_markdown
 from ..core.models import ConversionError, Job, Options, Result
 from ..core.textio import decode
 
@@ -105,8 +106,12 @@ def convert_bytes(data: bytes, stem: str, ext: str) -> Result:
     names = [g.name for g in document.groups if g.label == "sheet"] if unit == "sheet" else []
     parts = []
     for i, page in enumerate(pages):
+        body = export(ContentLayer.BODY, page)
+        notes = export(ContentLayer.NOTES, page)
+        if not (body or notes):
+            continue
         name = f"## {names[i]}" if len(names) == len(pages) else ""
-        parts += [name, export(ContentLayer.BODY, page), export(ContentLayer.NOTES, page)]
+        parts += [name, body, notes]
     by_page = "\n\n".join(filter(None, parts))
     # Items without a position are not in any page. Prefer the whole text if some are missing.
     if pages and len(re.findall(r"\w+", by_page)) >= len(re.findall(r"\w+", whole)):
@@ -130,6 +135,7 @@ def convert_bytes(data: bytes, stem: str, ext: str) -> Result:
         result.warn("attachments_not_converted", f"Attachments not converted: {', '.join(names)}")
     if ext.startswith("xl") and (count := _uncalculated(data)):
         result.warn("formula_without_value", f"{count} formulas have no saved result. Open and save the file in Excel")
+    result.markdown = clean_markdown(result.markdown, compact_pdf_tables=False)
     if not result.markdown.strip():
         result.warn("no_text_found", "The document has no readable text")
     return result

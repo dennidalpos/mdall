@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
+from ..core.clean import clean_ocr_output
 from ..core.models import ConversionError, Options
 from ..core.resources import rapidocr_dir
 
@@ -448,7 +449,7 @@ def recognize(image: Image.Image, options: Options, dpi: int = 0) -> tuple[str, 
     if not best_items or best_conf < USELESS:
         return "", "", best_conf, ""
 
-    text = _order_region(best_items).strip()
+    text = clean_ocr_output(_order_region(best_items))
     if not text:
         return "", "", best_conf, ""
 
