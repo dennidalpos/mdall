@@ -20,7 +20,17 @@ from ..core.models import ConversionError, Job, Options, Result
 from ..core.resources import NO_WINDOW, java
 from ..core.textio import squeeze
 from . import ocr
-from .pdf_clean import Headings, edges, running, strip_margin_lines, strip_margins, unbox_images, without_margins, words
+from .pdf_clean import (
+    Headings,
+    dedup_slide_headings,
+    edges,
+    running,
+    strip_margin_lines,
+    strip_margins,
+    unbox_images,
+    without_margins,
+    words,
+)
 from .pdf_tables import as_form, lines_of, loose_form, rebuild
 
 _PAGE = "<!-- mdall-page-7f3a: %page-number% -->"
@@ -176,7 +186,7 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         layout = {}
         result.warn("layout_engine_failed", f"Plain text only, without headings and tables ({' '.join(str(e).split())[:200]})")
     failed = not layout
-    parts: list[str] = []
+    page_entries: list[tuple[str, bool, set[str]]] = []
     unread: list[int] = []
     empty: list[int] = []
     low: list[int] = []
@@ -303,7 +313,8 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
                         body = "\n\n".join(filter(None, ("" if broken else body, *new)))
                     elif not read and letters < 20:
                         empty.append(number)
-        parts.append(body)
+        width, height = page.get_size()
+        page_entries.append((body, width > height, set(headings.pages.get(number, ()))))
         textpage.close()
         page.close()
     if unread:
@@ -318,4 +329,5 @@ def _fill(result: Result, document: pdfium.PdfDocument, folder: Path, options: O
         result.warn("table_rebuilt", f"{_pages(rebuilt)}: table rebuilt from word positions")
     if unsure:
         result.warn("table_uncertain", f"{_pages(unsure)}: a table may have lost its rows or columns")
+    parts = dedup_slide_headings(page_entries)
     result.markdown = clean_markdown("\n\n".join(filter(None, parts)), compact_pdf_tables=True)

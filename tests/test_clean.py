@@ -7,9 +7,10 @@ from conftest import convert
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from mdall.converters.pdf_clean import Headings
+from mdall.converters.pdf_clean import Headings, dedup_slide_headings
 from mdall.converters.pdf_tables import _drop_empty_columns
 from mdall.core.clean import clean_markdown, clean_ocr_output
+from mdall.core.textio import squeeze
 
 
 def test_clean_markdown_chars_and_trailing_spaces():
@@ -192,3 +193,135 @@ def test_clean_ocr_output_dehyphenates_and_filters_symbol_noise():
         "Parola [?] leggibile\n"
         "[?]"
     )
+
+
+def test_pdf_headings_demote_long_prose_only(tmp_path):
+    import pypdfium2 as pdfium
+
+    long_160 = (
+        "Questo paragrafo descrive in modo molto dettagliato la struttura organizzativa "
+        "e le procedure operative richieste per completare la revisione annuale dei documenti aziendali"
+    )
+    assert len(long_160) >= 160
+    medium_punct = (
+        "Questo paragrafo spiega chiaramente il flusso operativo da seguire durante la fase di verifica. "
+        "Ogni passaggio resta tracciabile."
+    )
+    assert 110 <= len(medium_punct) < 160
+    medium_no_punct = (
+        "Sezione riepilogativa dedicata alla raccolta dei requisiti funzionali e tecnici "
+        "per la nuova architettura documentale interna"
+    )
+    assert 110 <= len(medium_no_punct) < 160
+    bookmarked_long = (
+        "Titolo lungo esplicitamente registrato nei segnalibri del documento PDF per "
+        "verificare che la demozione automatica non alteri mai un titolo confermato dalla struttura"
+    )
+    assert len(bookmarked_long) >= 160
+
+    pdf_path = tmp_path / "bookmarks.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+    c.bookmarkPage("bm_long")
+    c.addOutlineEntry("Radice", "bm_long", level=0)
+    c.addOutlineEntry("Sezione", "bm_long", level=1)
+    c.addOutlineEntry(bookmarked_long, "bm_long", level=2)
+    c.drawString(72, 750, "Testo di prova")
+    c.save()
+
+    doc = pdfium.PdfDocument(pdf_path)
+    try:
+        headings = Headings(doc)
+    finally:
+        doc.close()
+
+    sample = "\n".join(
+        [
+            f"### {long_160}",
+            f"#### {medium_punct}",
+            "### Titolo breve",
+            f"## {long_160}",
+            f"### {medium_no_punct}",
+            f"### {bookmarked_long}",
+            "```python",
+            f"### {long_160}",
+            "# commento nel codice",
+            "```",
+        ]
+    )
+    assert headings.fix(1, sample) == "\n".join(
+        [
+            long_160,
+            medium_punct,
+            "### Titolo breve",
+            f"## {long_160}",
+            f"### {medium_no_punct}",
+            f"### {bookmarked_long}",
+            "```python",
+            f"### {long_160}",
+            "# commento nel codice",
+            "```",
+        ]
+    )
+
+
+def test_dedup_slide_headings_landscape_vs_portrait():
+    pages = [
+        ("# Titolo Slide\n\nContenuto pagina 1", True, set()),
+        ("# Titolo Slide\n\nContenuto pagina 2", True, set()),
+        ("# Titolo Slide\n\nContenuto pagina 3", True, set()),
+        ("# Nuovo Titolo\n\nContenuto pagina 4", True, set()),
+        ("# Nuovo Titolo\n\nContenuto pagina 5", True, {squeeze("Nuovo Titolo")}),
+        ("# Capitolo\n\nProsa pagina 6", False, set()),
+        ("# Capitolo\n\nProsa pagina 7", False, set()),
+        ("# Duplicato\n\n# Duplicato\n\nTesto", False, set()),
+        ("# CrossDup", False, set()),
+        ("# CrossDup\n\nCorpo dopo cross", False, set()),
+        ("```md\n# Titolo\n```\n\nVoce   10,00", True, set()),
+    ]
+    out = dedup_slide_headings(pages)
+    assert out == [
+        "# Titolo Slide\n\nContenuto pagina 1",
+        "Contenuto pagina 2",
+        "Contenuto pagina 3",
+        "# Nuovo Titolo\n\nContenuto pagina 4",
+        "# Nuovo Titolo\n\nContenuto pagina 5",
+        "# Capitolo\n\nProsa pagina 6",
+        "# Capitolo\n\nProsa pagina 7",
+        "# Duplicato\n\nTesto",
+        "# CrossDup",
+        "Corpo dopo cross",
+        "```md\n# Titolo\n```\n\nVoce   10,00",
+    ]
+
+
+def test_slide_exported_pdf_end_to_end_dedups_and_keeps_form_spaces(tmp_path):
+    src = tmp_path / "in"
+    src.mkdir()
+    pdf_path = src / "slides.pdf"
+    c = canvas.Canvas(str(pdf_path), pagesize=(842, 595))
+
+    c.setFont("Helvetica-Bold", 24)
+    c.drawString(60, 520, "Panoramica Progetto")
+    c.setFont("Helvetica", 12)
+    c.drawString(60, 460, "Primo punto della presentazione sul piano annuale.")
+    c.drawString(60, 435, "Obiettivo principale: ridurre i tempi di revisione.")
+    c.showPage()
+
+    c.setFont("Helvetica-Bold", 24)
+    c.drawString(60, 520, "Panoramica Progetto")
+    c.setFont("Helvetica", 12)
+    c.drawString(60, 460, "Secondo punto con metriche operative aggiornate.")
+    c.drawString(60, 435, "Risultato atteso: flusso completamente tracciabile.")
+    c.showPage()
+
+    c.setFont("Helvetica-Bold", 24)
+    c.drawString(60, 520, "Conclusioni")
+    c.setFont("Helvetica", 12)
+    c.drawString(60, 460, "Sintesi finale e prossimi passi approvati dal team.")
+    c.showPage()
+    c.save()
+
+    text = convert(src).text("slides.pdf")
+    assert text.count("Panoramica Progetto") == 1
+    assert text.count("Conclusioni") == 1
+    assert clean_ocr_output("Voce   10,00") == "Voce   10,00"
