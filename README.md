@@ -58,7 +58,7 @@ I `.md` già presenti in una cartella non vengono riconvertiti. I file dentro un
 
 Per rifare un documento usa `--force`, oppure cancella il `.md`.
 
-mdall lavora in modalità **spot senza storico**: non mantiene nessun database (`files.db`) né elenco di conversioni pregresse su disco. In `%LOCALAPPDATA%\mdall\settings.json` vengono salvati soltanto lingua dell'interfaccia e profilo OCR.
+mdall lavora in modalità **spot senza storico**: non mantiene database né elenchi di conversioni pregresse su disco. In `%LOCALAPPDATA%\mdall\settings.json` vengono salvati soltanto lingua dell'interfaccia e profilo OCR.
 
 - **Un `.md` già esistente** viene saltato se la sua data di modifica è uguale o successiva a quella del file originale (e degli eventuali sottotitoli accanto). Per riconvertirlo usa `--force` oppure cancella il `.md`.
 
@@ -75,6 +75,7 @@ Un file danneggiato o una cartella che non si può leggere compare tra i risulta
 | `failed` | Non convertito: file danneggiato, protetto, cartella non leggibile o altro errore |
 | `unsupported` | Formato non supportato |
 | `skipped` | Già aggiornato |
+| `cancelled` | Annullato dall'utente |
 
 ## Formati
 
@@ -123,11 +124,11 @@ uv run python packaging/build.py
 
 Il motore è in `src/mdall/core`, un modulo per ogni famiglia di formati in `src/mdall/converters`. Per aggiungere un formato, scrivi un modulo con `convert(job, options, ext)` e registralo in `core/formats.py`. `packaging/fetch_vendor.py` salta i file già verificati, controlla gli hash SHA-256 e riprova automaticamente con backoff esponenziale su errori temporanei di rete o HTTP.
 
-Per non toccare le impostazioni e i dati della versione installata, avvia le prove con `LOCALAPPDATA` su una cartella temporanea: i test lo fanno già.
+Per non toccare le impostazioni della versione installata, avvia le prove con `LOCALAPPDATA` su una cartella temporanea: i test lo fanno già.
 
 I test usano solo file generati dal codice: non aggiungere documenti reali, né testi o importi presi da questi.
 
-Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock` e invia `main`. Se il README ha in cima l'avviso di versione non pubblicata, toglilo prima del tag. Quando la CI è verde, invia un tag `v…`. GitHub prova l'installer e prepara una release in bozza: scrivi le note, prova l'installer su copie di file e pubblicala a mano. Non spostare un tag già inviato: per ogni correzione serve un nuovo numero.
+Per una nuova versione, aggiorna il numero in `pyproject.toml` e `src/mdall/__init__.py`, esegui `uv lock --offline` e invia `main`. Se il README ha in cima l'avviso di versione non pubblicata, toglilo prima del tag. Quando la CI è verde, invia un tag `v…`. GitHub prova l'installer e prepara una release in bozza: scrivi le note, prova l'installer su copie di file e pubblicala a mano. Non spostare un tag già inviato: per ogni correzione serve un nuovo numero.
 
 ## Licenza
 
@@ -141,7 +142,7 @@ mdall converts documents and media to Markdown on Windows, to be used as context
 
 Download the installer from [Releases](https://github.com/dennidalpos/mdall/releases), or run `mdall convert <files or folders>`. The GUI always saves each `.md` file next to its original with the same name (the CLI keeps `-o <folder>` to collect them elsewhere). The extension stays in the name when two files would share it, and always for names like `report.txt.log`. The window is available in Italian and English, features a 3-way OCR selector (**Off** / **Standard** / **Deep**, defaulting to **Deep**), distinct colors for all status badges and filters, **Refresh folder**, **Clear results**, **Clear list**, and an inline text editor (**Save** / `Ctrl+S`).
 
-mdall runs in stateless spot-conversion mode: it keeps no conversion history database (`files.db`) on disk. `%LOCALAPPDATA%\mdall\settings.json` stores only the interface language and OCR profile. Existing `.md` files are skipped when their modification time is `>=` the source (and any subtitle sidecars); use `--force` or delete the `.md` to reconvert.
+mdall runs in stateless spot-conversion mode: it keeps no conversion history database on disk. `%LOCALAPPDATA%\mdall\settings.json` stores only the interface language and OCR profile. Existing `.md` files are skipped when their modification time is `>=` the source (and any subtitle sidecars); use `--force` or delete the `.md` to reconvert.
 
 On the CLI, `--ocr` accepts `deep`, `standard`, `auto` (default), or `off`, and `--force` overwrites existing `.md` files. In `deep` mode, hidden scanner text layers in PDFs are re-read with RapidOCR, anything below 80% confidence (or with high uncertain-character share) is flagged for manual verification, interleaved section headers and label/amount columns stay aligned, and conservative OCR micro-artifact cleanup fixes uppercase/Title underscores, uppercase `0`→`O`, and numeric `O`→`0` without touching `snake_case`, emails, filenames, or mixed IDs. In `standard` mode, patterned/uneven-lighting photos and dense scans are flattened with adaptive fallback and an anti-truncation guard, and glued or noisy hidden scanner text falls back to Tesseract. Both OCR profiles also rejoin prose words hyphenated across line breaks, normalize em/en-dashes before digits to `-`, and drop symbol-only noise lines (preserving `[?]`). Across extracted documents and PDFs (leaving fenced code blocks and plain text/code files untouched), mdall strips invisible/control characters, Unicode spaces (`\xa0`), trailing spaces, TOC dot leaders (`4+` dots, keeping `...`), decorative underscore rules, dash placeholder rows (`-   -`), and empty Excel sheets, unwraps 1×1 decorative box tables, and fixes malformed `# - ` / `- 1. ` markers. For PDFs it also demotes long prose paragraphs misclassified as `###+` headings (preserving bookmarked headings) and deduplicates repeated consecutive titles in slide-exported (landscape) PDFs, while keeping multi-space padding in forms and OCR untouched. PDF table cleanup merges tight non-numeric multi-line/centered headers, strips leading/trailing `<br>`, collapses repeated `<br><br>`, drops empty data rows and empty-data columns when the header row is populated (preserving headed columns in XLSX), collapses unambiguous sparse empty-header spanned columns into their adjacent headed column, avoids false uncertainty warnings on headers, bordered boxes, edge `<br>`, and single wraps, and compacts degenerate ultra-sparse PDF layout grids (`>= 10` columns, `>= 75%` empty cells) into readable ` | `-separated lines.
 
