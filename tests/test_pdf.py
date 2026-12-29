@@ -695,3 +695,66 @@ def test_standalone_br_lines_are_stripped_outside_tables():
     cleaned = re.sub(r"(?m)^(?:<br\s*/?>\s*)+$", "", sample)
     assert "<br><br>\n\n|" not in cleaned
     assert "|x<br><br>y|z|" in cleaned
+
+
+def test_table_uncertain_ignores_headers_boxes_edge_br_and_single_wraps():
+    # Header row with <br><br> in multiple columns -> no doubt.
+    header_breaks = "|Voce<br><br>Dettaglio|Importo<br><br>Euro|\n|---|---|\n|Stipendio|1.200,00|"
+    assert rebuild(header_breaks, [])[2] == 0
+
+    # Single-row 2-column bordered box (header only, no data rows) -> no doubt.
+    single_row_box = "|Titolo<br><br>uno|Valore<br><br>due|\n|---|---|"
+    assert rebuild(single_row_box, [])[2] == 0
+
+    # 1-column multi-row box with <br><br> -> no doubt.
+    one_col_box = "|Nota|\n|---|\n|uno<br><br>due|\n|tre<br><br>quattro|"
+    assert rebuild(one_col_box, [])[2] == 0
+
+    # Data row with only leading/trailing <br> in multiple columns -> no doubt.
+    edge_br = "|A|B|\n|---|---|\n|<br>uno<br>|<br>1<br>|"
+    assert rebuild(edge_br, [])[2] == 0
+
+    # Data row with a single soft <br> wrap in multiple columns -> no doubt.
+    single_wrap = "|A|B|\n|---|---|\n|uno<br>due|1<br>2|"
+    assert rebuild(single_wrap, [])[2] == 0
+
+    # Data row with 2 cells containing <br><br> -> doubt reported.
+    double_br = "|A|B|\n|---|---|\n|uno<br><br>due|1<br><br>2|"
+    assert rebuild(double_br, [])[2] >= 1
+
+    # Data row with 2 cells containing 2 internal <br> -> doubt reported.
+    two_internal = "|A|B|\n|---|---|\n|a<br>b<br>c|x<br>y<br>z|"
+    assert rebuild(two_internal, [])[2] >= 1
+
+    # Data row with case-variant <BR/> <br> in 2 cells -> doubt reported.
+    case_variant = "|A|B|\n|---|---|\n|uno<BR/> <br>due|1<BR/> <br>2|"
+    assert rebuild(case_variant, [])[2] >= 1
+
+
+def test_collapse_spanned_empty_header_column_conservatively():
+    from mdall.converters.pdf_tables import _drop_empty_columns
+
+    # Sparse empty-header column disjoint with unique adjacent headed neighbor -> merged and dropped.
+    spanned = (
+        "|Voce| |Importo|Note|\n"
+        "|---|---|---|---|\n"
+        "|Stipendio| |1.500,00|ok|\n"
+        "| |Extra|200,00|ok|\n"
+        "|Premio| |300,00|ok|\n"
+        "|Bonus| |100,00|ok|\n"
+    )
+    assert _drop_empty_columns(spanned) == (
+        "|Voce|Importo|Note|\n|---|---|---|\n|Stipendio|1.500,00|ok|\n|Extra|200,00|ok|\n|Premio|300,00|ok|\n|Bonus|100,00|ok|\n"
+    )
+
+    # Ambiguous empty-header column disjoint with BOTH headed neighbors -> untouched.
+    ambiguous = "|A| |B|\n|---|---|---|\n|1| |2|\n| |x| |\n|3| |4|\n"
+    assert _drop_empty_columns(ambiguous) == ambiguous
+
+    # Two headed disjoint columns -> never collapsed.
+    headed = "|Dare|Avere|Note|\n|---|---|---|\n|100| |ok|\n| |50|ok|\n|200| |ok|\n"
+    assert _drop_empty_columns(headed) == headed
+
+    # Non-sparse empty-header column (2 of 4 rows populated > max(1, 4//3)=1) -> untouched.
+    non_sparse = "|Voce| |Importo|\n|---|---|---|\n|Stipendio| |100|\n| |Extra1|200|\n| |Extra2|300|\n|Premio| |400|\n"
+    assert _drop_empty_columns(non_sparse) == non_sparse

@@ -19,6 +19,7 @@ from ..core.textio import squeeze, table
 _MAX_CHARS = 20_000
 # How PDFium writes the hyphen of a word split between two lines.
 _SPLIT = re.compile(r"[\xad\x02\ufffe]")
+_BR = re.compile(r"<br\s*/?>", re.IGNORECASE)
 
 
 @dataclass
@@ -174,7 +175,7 @@ _TABLE = re.compile(r"(?:^[ ]*\|.*(?:\n|\Z))+", re.M)
 
 def _words(text: str) -> Counter[str]:
     lines = [line for line in text.split("\n") if line.strip(" |:-")]
-    return Counter(re.sub(r"<br>|\\?\|", " ", " ".join(lines)).split())
+    return Counter(re.sub(r"<br\s*/?>|\\?\|", " ", " ".join(lines), flags=re.IGNORECASE).split())
 
 
 def _replace_merged(markdown: str, rows: list[list[str]]) -> str | None:
@@ -204,7 +205,7 @@ _AMOUNT = re.compile(r"[-+*]?\d[\d.,/:%€-]*")
 
 
 def _tokens(text: str) -> list[str]:
-    return text.replace("<br>", " ").split()
+    return _BR.sub(" ", text).split()
 
 
 def _is_list(run: list[Line]) -> bool:
@@ -309,9 +310,46 @@ def _put(markdown: str, start: int, end: int, rows: list[list[str]]) -> str:
 def _in_tables(markdown: str, rows: list[list[str]]) -> bool:
     """Most of these cells are already in a table."""
     lines = " ".join(line for line in markdown.split("\n") if line.lstrip().startswith("|"))
-    lines = squeeze(lines.replace("<br>", ""))
+    lines = squeeze(_BR.sub("", lines))
     texts = [t for row in rows for t in row if t]
     return sum(squeeze(t) in lines for t in texts) >= 0.6 * len(texts)
+
+
+def _collapse_spanned_columns(parsed: list[list[str]]) -> list[list[str]]:
+    """Merge a sparse empty-header column into its unique disjoint headed neighbor."""
+    if len(parsed[0]) < 3 or len(parsed) < 4:
+        return parsed
+    rows = [list(r) for r in parsed]
+    while True:
+        ncols = len(rows[0])
+        if ncols < 3:
+            break
+        header = rows[0]
+        data_rows = rows[2:]
+        non_sep = [header, *data_rows]
+        merge: tuple[int, int] | None = None
+        for c in range(ncols):
+            if header[c].strip():
+                continue
+            populated = sum(bool(row[c].strip()) for row in data_rows)
+            if not (0 < populated <= max(1, len(data_rows) // 3)):
+                continue
+            neighbors = [
+                n
+                for n in (c - 1, c + 1)
+                if 0 <= n < ncols and header[n].strip() and all(not (row[c].strip() and row[n].strip()) for row in non_sep)
+            ]
+            if len(neighbors) == 1:
+                merge = (c, neighbors[0])
+                break
+        if merge is None:
+            break
+        c, target = merge
+        for row in data_rows:
+            if row[c].strip():
+                row[target] = row[c]
+        rows = [[row[i] for i in range(ncols) if i != c] for row in rows]
+    return rows
 
 
 def _drop_empty_columns(markdown: str) -> str:
@@ -337,20 +375,25 @@ def _drop_empty_columns(markdown: str) -> str:
             return raw_block
         non_sep = [row for idx, row in enumerate(parsed) if idx != 1]
         keep = [col for col in range(ncols) if any(row[col].strip() for row in non_sep)]
-        if len(parsed) >= 5 and keep:
-            header = parsed[0]
-            data_only = parsed[2:]
-            if sum(bool(header[col].strip()) for col in keep) / len(keep) >= 0.75:
+        if not keep:
+            return raw_block
+        cur = [[row[col] for col in keep] for row in parsed] if len(keep) < ncols else parsed
+        cur = _collapse_spanned_columns(cur)
+        if len(cur) >= 5:
+            header = cur[0]
+            data_only = cur[2:]
+            cur_ncols = len(header)
+            if cur_ncols > 1 and sum(bool(header[col].strip()) for col in range(cur_ncols)) / cur_ncols >= 0.75:
                 pruned = [
                     col
-                    for col in keep
+                    for col in range(cur_ncols)
                     if any(row[col].strip() for row in data_only) or bool(re.search(r"<br\s*/?>|\d", header[col], re.IGNORECASE))
                 ]
-                if pruned:
-                    keep = pruned
-        if not keep or len(keep) == ncols:
+                if pruned and len(pruned) < cur_ncols:
+                    cur = [[row[col] for col in pruned] for row in cur]
+        if cur == parsed:
             return raw_block
-        rebuilt_lines = ["|" + "|".join(row[col] for col in keep) + "|" for row in parsed]
+        rebuilt_lines = ["|" + "|".join(row) + "|" for row in cur]
         return "\n".join(rebuilt_lines) + trailing
 
     return _TABLE.sub(clean, markdown)
@@ -365,6 +408,7 @@ def _clean_cell_breaks(cell: str) -> str:
     inner = re.sub(r"^(?:<br\s*/?>\s*)+", "", inner, flags=re.IGNORECASE)
     inner = re.sub(r"(?:\s*<br\s*/?>)+$", "", inner, flags=re.IGNORECASE)
     inner = re.sub(r"(?:<br\s*/?>\s*){2,}", "<br>", inner, flags=re.IGNORECASE)
+    inner = _BR.sub("<br>", inner)
     if not inner:
         return lead if lead and not trail else (" " if lead and trail else "")
     return f"{lead}{inner}{trail}"
@@ -405,6 +449,40 @@ def _clean_tables(markdown: str) -> str:
     return _drop_empty_columns(_TABLE.sub(clean, markdown))
 
 
+def _has_merged_rows(markdown: str) -> bool:
+    """True when any table data row has at least two cells with multi-row line breaks."""
+    for match in _TABLE.finditer(markdown):
+        lines = match[0].rstrip("\n").split("\n")
+        if len(lines) < 3:
+            continue
+        parsed: list[list[str]] = []
+        valid = True
+        for line in lines:
+            stripped = line.strip()
+            if not (stripped.startswith("|") and stripped.endswith("|")):
+                valid = False
+                break
+            parsed.append(re.split(r"(?<!\\)\|", stripped[1:-1]))
+        if not valid:
+            continue
+        ncols = len(parsed[0])
+        if ncols < 2 or any(len(row) != ncols for row in parsed):
+            continue
+        if not all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in parsed[1]):
+            continue
+        for row in parsed[2:]:
+            merged_cells = 0
+            for cell in row:
+                inner = cell.strip()
+                inner = re.sub(r"^(?:<br\s*/?>\s*)+", "", inner, flags=re.IGNORECASE)
+                inner = re.sub(r"(?:\s*<br\s*/?>)+$", "", inner, flags=re.IGNORECASE)
+                if re.search(r"<br\s*/?>\s*<br\s*/?>", inner, re.IGNORECASE) or len(_BR.findall(inner)) >= 2:
+                    merged_cells += 1
+            if merged_cells >= 2:
+                return True
+    return False
+
+
 def rebuild(markdown: str, lines: list[Line]) -> tuple[str, int, int]:
     """Return (markdown, tables rebuilt, tables left as plain text)."""
     done = doubts = 0
@@ -433,7 +511,7 @@ def rebuild(markdown: str, lines: list[Line]) -> tuple[str, int, int]:
             doubts += 1
     markdown, split = _split_rows(markdown, lines)
     done += split
-    # Several cells of one row with line breaks: probably more rows merged into one.
-    doubts += any(line.startswith("|") and len(re.findall(r"<br>[^|]*\|", line)) >= 2 for line in markdown.split("\n"))
+    # Several cells of one data row with multi-row line breaks: probably more rows merged into one.
+    doubts += int(_has_merged_rows(markdown))
     markdown = _clean_tables(markdown)
     return markdown, done, doubts
