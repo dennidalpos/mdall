@@ -12,10 +12,13 @@ INTRO = """mdall is released under the MIT licence. The installer also contains 
 
 GPL AND LGPL COMPONENTS
 The PyAV package includes FFmpeg (LGPL 3 or later) together with the x264 and x265 libraries
-(GPL 2 or later). For this reason the installed program as a whole is distributed under the terms
-of the GNU General Public License, version 3. The source code of mdall itself stays under MIT.
+(GPL 2 or later). The pillow-heif wheel includes libheif and libde265 (LGPL 3), x265 (GPL 2),
+and MinGW-w64 runtime libraries. For this reason the installed program as a whole is distributed
+under the terms of the GNU General Public License, version 3. The source code of mdall itself
+stays under MIT.
 Source code: https://github.com/dennidalpos/mdall
              https://github.com/PyAV-Org/PyAV and https://github.com/PyAV-Org/pyav-ffmpeg
+             https://github.com/strukturag/libheif and https://github.com/strukturag/libde265
              https://ffmpeg.org, https://www.videolan.org/developers/x264.html, https://bitbucket.org/multicoreware/x265_git
 Licence text: https://www.gnu.org/licenses/gpl-3.0.txt
 

@@ -176,6 +176,9 @@ def video(path: Path, subtitles: bool) -> None:
 
 def build(folder: Path) -> Path:
     """A folder with one file for each case."""
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
     (folder / "sotto cartella è").mkdir(parents=True)
     docx(folder / "relazione.docx")
     xlsx(folder / "dati.xlsx")
@@ -188,6 +191,8 @@ def build(folder: Path) -> Path:
     scanned_pdf(folder / "scansione.pdf")
     scan_image().save(folder / "foto.png", dpi=(200, 200))
     scan_image().rotate(90, expand=True).save(folder / "ruotata.jpg", quality=95)
+    scan_image().save(folder / "scatto.heic", format="HEIF")
+    scan_image().save(folder / "immagine.avif", format="AVIF")
     Image.new("RGB", (400, 300), "navy").save(folder / "senza testo.png")
     video(folder / "riunione.m4a", subtitles=True)
     video(folder / "muta.mp4", subtitles=False)

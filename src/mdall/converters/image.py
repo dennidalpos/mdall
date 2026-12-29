@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import math
 
+import pillow_heif
 from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
 from ..core.clean import clean_markdown
 from ..core.models import ConversionError, Job, Options, Result
 from . import ocr
+
+pillow_heif.register_heif_opener()
 
 
 def convert(job: Job, options: Options, ext: str) -> Result:
@@ -30,7 +33,11 @@ def convert(job: Job, options: Options, ext: str) -> Result:
                         parts += filter(None, (text, missed))
                     else:
                         result.warn("no_text_found", f"{where}: no readable text, the picture is not described")
-    except (UnidentifiedImageError, Image.DecompressionBombError, SyntaxError) as e:
+    except (UnidentifiedImageError, Image.DecompressionBombError, SyntaxError, ValueError, EOFError) as e:
+        raise ConversionError("corrupt_file", f"The image cannot be read: {e}") from e
+    except OSError as e:
+        if isinstance(e, (FileNotFoundError, PermissionError)):
+            raise
         raise ConversionError("corrupt_file", f"The image cannot be read: {e}") from e
     result.markdown = clean_markdown("\n\n".join(parts), compact_pdf_tables=False)
     return result

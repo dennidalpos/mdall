@@ -45,8 +45,8 @@ def test_no_network(tmp_path, monkeypatch):
     # Also verify deep OCR runs completely offline without any network call.
     deep_out = tmp_path / "deep"
     deep_done = 0
-    for job in plan([source / "foto.png", source / "scansione.pdf"], deep_out):
+    for job in plan([source / "foto.png", source / "scatto.heic", source / "scansione.pdf"], deep_out):
         digest = writer.sha256(job.source)
         deep_done += worker.convert_job(job, Options(ocr="deep"), digest, "x").status in ("ok", "partial")
-    assert deep_done == 2
+    assert deep_done == 3
     assert used == []

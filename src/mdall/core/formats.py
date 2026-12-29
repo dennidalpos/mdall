@@ -27,7 +27,7 @@ _BY_CONVERTER = {
     "odt ott ods ots odp otp html htm xhtml mhtml mht epub eml msg csv tsv "
     "tex latex adoc asciidoc pages key numbers ics ical wiki wikitext",
     "legacy": "doc dot xls xlt ppt pot pps rtf",
-    "image": "png jpg jpeg tif tiff bmp webp gif",
+    "image": "png jpg jpeg tif tiff bmp webp gif heic heif avif",
     "media": "mp3 wav m4a aac ogg oga opus flac wma aiff mp4 m4v avi mov mkv webm wmv mpg mpeg ts",
     "text": "txt text md markdown rst log json jsonl ndjson xml svg yaml yml toml ini cfg conf env "
     "properties srt vtt py js mjs jsx tsx java kt c h cpp hpp cs go rs rb php swift "
@@ -42,6 +42,18 @@ _MAGIC = {
     b"\xff\xd8\xff": ("image", "jpg"),
     b"GIF8": ("image", "gif"),
 }
+_HEIF_BRANDS = frozenset({b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1"})
+_AVIF_BRANDS = frozenset({b"avif", b"avis"})
+
+
+def _iso_image_brand(head: bytes) -> tuple[str, str] | None:
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in _AVIF_BRANDS:
+            return "image", "avif"
+        if brand in _HEIF_BRANDS:
+            return "image", "heic"
+    return None
 
 
 def extension_of(name: str) -> str:
@@ -63,6 +75,8 @@ def detect(path: Path, name: str) -> tuple[str, str]:
     for magic, found in _MAGIC.items():
         if head.startswith(magic) and EXTENSIONS.get(ext) != found[0]:
             return found
+    if EXTENSIONS.get(ext) != "image" and (iso := _iso_image_brand(head)):
+        return iso
     if ext in EXTENSIONS:
         return EXTENSIONS[ext], ext
     if head and looks_like_text(head):

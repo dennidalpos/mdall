@@ -17,6 +17,8 @@ STATUS = {
     "scansione.pdf": "ok",
     "foto.png": "ok",
     "ruotata.jpg": "ok",
+    "scatto.heic": "ok",
+    "immagine.avif": "ok",
     "senza testo.png": "partial",
     "riunione.m4a": "ok",
     "riunione.it.srt": "ok",
@@ -120,7 +122,7 @@ def test_scanned_pdf(mixed):
     assert mixed.codes("scansione.pdf") == {"ocr_used"}
 
 
-@pytest.mark.parametrize("name", ["foto.png", "ruotata.jpg"])
+@pytest.mark.parametrize("name", ["foto.png", "ruotata.jpg", "scatto.heic", "immagine.avif"])
 def test_images(mixed, name):
     text = mixed.text(name)
     assert "La società è già attiva perché più veloce." in text
@@ -177,3 +179,135 @@ def test_media_clock_clamps_negative():
     assert clock(-0.1) == "00:00:00"
     assert clock(0) == "00:00:00"
     assert clock(3661.9) == "01:01:01"
+
+
+@pytest.mark.parametrize("ocr_profile", ["standard", "deep"])
+def test_heif_extension(tmp_path, ocr_profile):
+    import pillow_heif
+    from conftest import convert
+
+    pillow_heif.register_heif_opener()
+    source = tmp_path / "in"
+    source.mkdir()
+    samples.scan_image().save(source / "nota.heif", format="HEIF")
+    done = convert(source, ocr=ocr_profile)
+    assert done.outcomes["nota.heif"].status == "ok"
+    assert "La società è già attiva perché più veloce." in done.text("nota.heif")
+    assert "ocr_used" in done.codes("nota.heif")
+
+
+def test_heic_multiframe_reads_primary_only(tmp_path):
+    import pillow_heif
+    from conftest import convert
+    from PIL import Image, ImageDraw, ImageFont
+
+    pillow_heif.register_heif_opener()
+    font = ImageFont.truetype("arial.ttf", 48)
+    frames = []
+    for label in ("PRIMO FRAME UNICO", "SECONDO FRAME IGNORATO"):
+        im = Image.new("RGB", (1200, 300), "white")
+        ImageDraw.Draw(im).text((40, 100), label, font=font, fill="black")
+        frames.append(im)
+    source = tmp_path / "in"
+    source.mkdir()
+    frames[0].save(source / "sequenza.heic", format="HEIF", save_all=True, append_images=frames[1:])
+    done = convert(source)
+    text = done.text("sequenza.heic")
+    assert "PRIMO FRAME UNICO" in text
+    assert "SECONDO FRAME IGNORATO" not in text
+
+
+def test_heic_exif_orientation_is_not_double_rotated(tmp_path):
+    import pillow_heif
+    from conftest import convert
+
+    pillow_heif.register_heif_opener()
+    base = samples.scan_image()
+    # Rotate pixels 90 CCW and tag EXIF Orientation=6 (rotate 90 CW to display upright).
+    rotated = base.rotate(90, expand=True)
+    exif = rotated.getexif()
+    exif[274] = 6
+    source = tmp_path / "in"
+    source.mkdir()
+    rotated.save(source / "orientata.heic", format="HEIF", exif=exif.tobytes())
+    done = convert(source)
+    assert done.outcomes["orientata.heic"].status == "ok"
+    assert "La società è già attiva perché più veloce." in done.text("orientata.heic")
+
+
+def test_iso_image_magic_detection(tmp_path):
+    import pillow_heif
+    from conftest import convert
+
+    from mdall.core import formats
+
+    pillow_heif.register_heif_opener()
+    source = tmp_path / "in"
+    source.mkdir()
+    samples.scan_image().save(source / "nascosta.bin", format="HEIF")
+    samples.scan_image().save(source / "mascherata.jpg", format="HEIF")
+    samples.scan_image().save(source / "foto.bin", format="AVIF")
+
+    assert formats.detect(source / "nascosta.bin", "nascosta.bin") == ("image", "heic")
+    assert formats.detect(source / "nascosta.bin", "senza_estensione") == ("image", "heic")
+    assert formats.detect(source / "mascherata.jpg", "mascherata.jpg") == ("image", "jpg")
+    assert formats.detect(source / "foto.bin", "foto.bin") == ("image", "avif")
+
+    done = convert(source)
+    assert done.outcomes["nascosta.bin"].status == "ok"
+    assert "La società è già attiva perché più veloce." in done.text("nascosta.bin")
+    assert done.outcomes["mascherata.jpg"].status == "ok"
+    assert "La società è già attiva perché più veloce." in done.text("mascherata.jpg")
+    assert done.outcomes["foto.bin"].status == "ok"
+    assert "La società è già attiva perché più veloce." in done.text("foto.bin")
+
+
+def test_corrupt_heic_and_avif_report_corrupt_file(tmp_path):
+    import pillow_heif
+    from conftest import convert
+
+    pillow_heif.register_heif_opener()
+    source = tmp_path / "in"
+    source.mkdir()
+    good_heic = source / "_good.heic"
+    good_avif = source / "_good.avif"
+    samples.scan_image().save(good_heic, format="HEIF")
+    samples.scan_image().save(good_avif, format="AVIF")
+    (source / "troncato.heic").write_bytes(good_heic.read_bytes()[:-50])
+    (source / "troncato.avif").write_bytes(good_avif.read_bytes()[:-50])
+    (source / "spazzatura.heic").write_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00" + b"\xff" * 64)
+    (source / "spazzatura.avif").write_bytes(b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00" + b"\xff" * 64)
+    good_heic.unlink()
+    good_avif.unlink()
+
+    done = convert(source)
+    for name in ("troncato.heic", "troncato.avif", "spazzatura.heic", "spazzatura.avif"):
+        assert done.outcomes[name].status == "failed"
+        assert done.outcomes[name].error_code == "corrupt_file"
+
+
+def test_heic_ocr_off_skips_text_and_writes_no_md(tmp_path):
+    import pillow_heif
+    from conftest import convert
+
+    pillow_heif.register_heif_opener()
+    source = tmp_path / "in"
+    source.mkdir()
+    samples.scan_image().save(source / "muta.heic", format="HEIF")
+    done = convert(source, ocr="off")
+    assert done.outcomes["muta.heic"].status == "partial"
+    assert done.outcomes["muta.heic"].output is None
+    assert "text_not_extracted" in done.codes("muta.heic")
+    assert not (source / "muta.md").exists()
+
+
+def test_cli_formats_lists_heic_heif_avif():
+    from typer.testing import CliRunner
+
+    from mdall.cli import app
+
+    res = CliRunner().invoke(app, ["formats"])
+    assert res.exit_code == 0
+    image_line = next(line for line in res.output.splitlines() if line.startswith("image:"))
+    listed = set(image_line.removeprefix("image:").split())
+    assert {"heic", "heif", "avif"} <= listed

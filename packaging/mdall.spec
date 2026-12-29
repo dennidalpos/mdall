@@ -1,6 +1,6 @@
 # PyInstaller: one folder with mdall.exe (console) and mdall-gui.exe (window).
 import sys
-from importlib.metadata import PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
@@ -27,12 +27,22 @@ hidden = collect_submodules("mdall") + collect_submodules("docling.backend") + c
 for package in ("odfdo", "oxmsg", "mailparser", "marko", "pylatexenc", "bs4", "latex2mathml", "openpyxl", "docx", "pptx"):
     hidden += collect_submodules(package)
 hidden += collect_submodules("rapidocr") + ["onnxruntime"]
+hidden += collect_submodules("pillow_heif") + ["_pillow_heif"]
+binaries = []
+try:
+    for item in distribution("pillow-heif").files or []:
+        if str(item).lower().endswith(".dll"):
+            path = Path(distribution("pillow-heif").locate_file(item))
+            if path.is_file():
+                binaries.append((str(path), "."))
+except PackageNotFoundError:
+    pass
 excludes = ["tkinter", "matplotlib", "reportlab", "pytest", "IPython", "setuptools", "PyInstaller"]
 
 
 # One analysis for both programs, which share all their libraries.
 scripts = [str(root / "packaging" / name) for name in ("entry_cli.py", "entry_gui.py")]
-a = Analysis(scripts, datas=datas, hiddenimports=hidden, excludes=excludes)
+a = Analysis(scripts, binaries=binaries, datas=datas, hiddenimports=hidden, excludes=excludes)
 pyz = PYZ(a.pure)
 
 
